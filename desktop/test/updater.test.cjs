@@ -1,0 +1,155 @@
+// Updates from GitHub Releases (lib/updater.cjs): only a release signed with the private key is taken, and the zip
+// has to match what the signed note says. A local server stands in for github.com.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const { createHash, generateKeyPairSync, sign } = require("node:crypto");
+const { mkdtempSync, readFileSync, existsSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const u = require("../lib/updater.cjs");
+
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const other = generateKeyPairSync("ed25519").privateKey;
+const zip = Buffer.alloc(1_200_000, 7);
+const sha = createHash("sha256").update(zip).digest("hex");
+const note = (o = {}) => Buffer.from(JSON.stringify({ app: "bagman-desktop", version: "0.3.0", file: "Bagman-0.3.0-win.zip", size: zip.length, sha256: sha, ...o }));
+const sig = (bytes, key = privateKey) => sign(null, bytes, key).toString("base64");
+
+function serve(files) {
+  return new Promise((res) => {
+    const s = http.createServer((req, rsp) => {
+      const body = files[req.url];
+      if (body === undefined) return rsp.writeHead(404).end();
+      rsp.writeHead(200).end(body);
+    });
+    s.listen(0, "127.0.0.1", () => res({ base: `http://127.0.0.1:${s.address().port}`, close: () => s.close() }));
+  });
+}
+
+function release(manifest, signature, zipBody = zip) {
+  return serve({
+    "/me/bagman/releases/latest/download/bagman-update.json": manifest,
+    "/me/bagman/releases/latest/download/bagman-update.json.sig": signature,
+    "/me/bagman/releases/download/v0.3.0/Bagman-0.3.0-win.zip": zipBody,
+  });
+}
+
+test("versions compare as numbers", () => {
+  assert.equal(u.newer("0.10.0", "0.9.9"), true);
+  assert.equal(u.newer("0.2.0", "0.2.0"), false);
+  assert.equal(u.newer("0.1.9", "0.2.0"), false);
+  assert.equal(u.newer("1.0", "0.2.0"), false);
+});
+
+test("a build with no repo or no key asks nothing of GitHub", async () => {
+  const fetchImpl = () => assert.fail("fetched");
+  assert.deepEqual(await u.check({ repo: "", key: publicKey, current: "0.2.0", fetchImpl }), { off: "no repo named" });
+  assert.deepEqual(await u.check({ repo: "me/../x", key: publicKey, current: "0.2.0", fetchImpl }), { off: "no repo named" });
+  assert.deepEqual(await u.check({ repo: "me/bagman", key: null, current: "0.2.0", fetchImpl }), { off: "no update key in this build" });
+  assert.equal(u.loadKey(join(tmpdir(), "no-such-key.pem")), null);
+});
+
+test("a signed newer release is found and its zip downloads", async () => {
+  const m = note();
+  const s = await release(m, sig(m));
+  try {
+    const r = await u.check({ repo: "me/bagman", key: publicKey, current: "0.2.0", base: s.base });
+    assert.equal(r.manifest.version, "0.3.0");
+    const dir = mkdtempSync(join(tmpdir(), "bagman-upd-"));
+    const path = await u.download(r.manifest, { repo: "me/bagman", dir, base: s.base });
+    assert.equal(createHash("sha256").update(readFileSync(path)).digest("hex"), sha);
+    assert.equal(existsSync(`${path}.part`), false);
+    assert.equal(await u.download(r.manifest, { repo: "me/bagman", dir, base: "http://127.0.0.1:9" }), path, "a good zip already there isn't fetched again");
+    assert.deepEqual(await u.check({ repo: "me/bagman", key: publicKey, current: "0.3.0", base: s.base }), { none: true });
+  } finally {
+    s.close();
+  }
+});
+
+test("a release signed with another key, or changed after signing, is turned down", async () => {
+  const m = note();
+  for (const [body, signature, why] of [
+    [m, sig(m, other), /signature doesn't match/],
+    [note({ size: zip.length + 1 }), sig(m), /signature doesn't match/],
+    [m, "not base64 at all!!", /signature doesn't match/],
+  ]) {
+    const s = await release(body, signature);
+    try {
+      await assert.rejects(u.check({ repo: "me/bagman", key: publicKey, current: "0.2.0", base: s.base }), why);
+    } finally {
+      s.close();
+    }
+  }
+});
+
+test("a well-signed note that names something odd is still turned down", () => {
+  for (const [o, why] of [
+    [{ app: "other" }, "not a Bagman release"],
+    [{ file: "Bagman-0.3.0-win.exe" }, "bad file name"],
+    [{ file: "../Bagman-0.3.0-win.zip" }, "bad file name"],
+    [{ size: 10 }, "bad size"],
+    [{ sha256: "abc" }, "bad hash"],
+    [{ version: "0.3" }, "bad version"],
+  ]) {
+    const b = note(o);
+    assert.equal(u.readManifest(b, sig(b), publicKey).error, why);
+  }
+});
+
+test("a zip that doesn't match the signed note is thrown away", async () => {
+  const m = note();
+  const bad = Buffer.from(zip);
+  bad[5] = 1;
+  const s = await release(m, sig(m), bad);
+  try {
+    const r = await u.check({ repo: "me/bagman", key: publicKey, current: "0.2.0", base: s.base });
+    const dir = mkdtempSync(join(tmpdir(), "bagman-upd-"));
+    await assert.rejects(u.download(r.manifest, { repo: "me/bagman", dir, base: s.base }), /doesn't match/);
+    assert.equal(existsSync(join(dir, "Bagman-0.3.0-win.zip")), false);
+    assert.equal(existsSync(join(dir, "Bagman-0.3.0-win.zip.part")), false);
+  } finally {
+    s.close();
+  }
+});
+
+test("a redirect to some other host is refused", async () => {
+  const fetchImpl = async () => ({ ok: true, url: "https://evil.example/x", status: 200, text: async () => "", arrayBuffer: async () => new ArrayBuffer(0) });
+  await assert.rejects(u.check({ repo: "me/bagman", key: publicKey, current: "0.2.0", fetchImpl }), /went to evil\.example/);
+});
+
+test("the apply script checks the zip again, keeps the last version and rolls back on failure", () => {
+  const s = u.applyScript({ appDir: "C:\\Users\\Mom's PC\\Downloads\\Bagman", zip: "C:\\x\\Bagman-0.3.0-win.zip", sha256: sha, version: "0.3.0", pid: 4242, logFile: "C:\\x\\update.log" });
+  assert.match(s, /\$app = 'C:\\Users\\Mom''s PC\\Downloads\\Bagman'/, "quotes are escaped");
+  assert.ok(s.includes(`'${sha.toUpperCase()}'`));
+  assert.match(s, /Get-Process -Id 4242/);
+  assert.match(s, /Get-FileHash/);
+  assert.match(s, /-before-\$ver/);
+  assert.match(s, /put the last version back/);
+  assert.match(s, /Start-Process -FilePath \(Join-Path \$app 'Bagman\.exe'\)/);
+  assert.doesNotMatch(s, /AppData|Roaming/, "the person's data folder isn't touched");
+});
+
+test("the release script signs a zip the app accepts, and keeps the private key out of the repo", async () => {
+  const { execFileSync } = require("node:child_process");
+  const root = join(__dirname, "..");
+  const keyDir = mkdtempSync(join(tmpdir(), "bagman-key-"));
+  const work = join(mkdtempSync(join(tmpdir(), "bagman-rel-")), "proj", "desktop"); // the script treats desktop/.. as the repo
+  // run the script against a copy of the bits it reads, so the real build folder isn't touched
+  const fs = require("node:fs");
+  fs.mkdirSync(join(work, "scripts"), { recursive: true });
+  fs.mkdirSync(join(work, "build"), { recursive: true });
+  fs.mkdirSync(join(work, "dist"), { recursive: true });
+  fs.copyFileSync(join(root, "scripts", "release.mjs"), join(work, "scripts", "release.mjs"));
+  writeFileSync(join(work, "package.json"), JSON.stringify({ version: "0.3.0" }));
+  writeFileSync(join(work, "dist", "Bagman-0.3.0-win.zip"), zip);
+  assert.throws(() => execFileSync(process.execPath, ["scripts/release.mjs", "keygen", join(work, "keys")], { cwd: work, stdio: "pipe" }), "a key folder inside the project is refused");
+  execFileSync(process.execPath, ["scripts/release.mjs", "keygen", keyDir], { cwd: work, stdio: "pipe" });
+  execFileSync(process.execPath, ["scripts/release.mjs", "sign", join(keyDir, "bagman-update-key.private.pem")], { cwd: work, stdio: "pipe" });
+  const key = u.loadKey(join(work, "build", "update-key.pem"));
+  const out = u.readManifest(readFileSync(join(work, "dist", "release", "bagman-update.json")), readFileSync(join(work, "dist", "release", "bagman-update.json.sig"), "utf8"), key);
+  assert.equal(out.error, undefined);
+  assert.equal(out.manifest.sha256, sha);
+  assert.equal(existsSync(join(work, "dist", "release", "Bagman-0.3.0-win.zip")), true);
+  assert.throws(() => execFileSync(process.execPath, ["scripts/release.mjs", "keygen", keyDir], { cwd: work, stdio: "pipe" }), "an existing key isn't overwritten");
+});

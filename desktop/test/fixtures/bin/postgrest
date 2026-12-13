@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+// Test stand-in for PostgREST (not the real program): reads the same config file, answers every data call with an
+// empty result, and says ready on the admin port. Lets the desktop app run end to end in tests.
+const http = require("node:http");
+const { readFileSync } = require("node:fs");
+const conf = readFileSync(process.argv[2], "utf8");
+const port = Number(/server-port\s*=\s*(\d+)/.exec(conf)[1]);
+const admin = Number(/admin-server-port\s*=\s*(\d+)/.exec(conf)[1]);
+http.createServer((req, res) => {
+  const accept = req.headers.accept ?? "";
+  if (accept.includes("vnd.pgrst.object")) {
+    res.writeHead(406, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ code: "PGRST116", details: "The result contains 0 rows", hint: null, message: "JSON object requested, multiple (or no) rows returned" }));
+  }
+  res.writeHead(200, { "content-type": "application/json", "content-range": "*/0" });
+  res.end(req.method === "HEAD" ? "" : req.url.startsWith("/rpc/") ? "null" : "[]");
+}).listen(port, "127.0.0.1");
+http.createServer((req, res) => { res.writeHead(200); res.end("ok"); }).listen(admin, "127.0.0.1");

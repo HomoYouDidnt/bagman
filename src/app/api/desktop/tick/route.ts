@@ -1,0 +1,61 @@
+import { NextResponse } from "next/server";
+import { loadLink, readerOn, syncAffirm } from "@/lib/affirm-sync";
+import { finderState, matchReceipts, syncReceipts } from "@/lib/receipt-sync";
+import { shiftMonth, type CalEvent } from "@/lib/bills-calendar";
+import { loadCalendar } from "@/lib/bills-calendar-load";
+import { desktopClient, desktopOn, keyOk } from "@/lib/desktop";
+import { dayIn } from "@/lib/format";
+import { loadLeft } from "@/lib/left-this-month-load";
+import { syncAllForUser } from "@/lib/sync-user";
+
+// The desktop app's background work, while its window is closed: sync the banks, then say what's due tomorrow and
+// what's left this month (the same number as Home, loadLeft), for its reminders. Only the app's own process has the key. Sends back names and amounts,
+// never tokens.
+export async function POST(request: Request) {
+  if (!desktopOn()) return new NextResponse("Not found", { status: 404 });
+  if (!keyOk(request.headers.get("x-bagman-desktop-key"))) return new NextResponse("Forbidden", { status: 403 });
+  const body = (await request.json().catch(() => ({}))) as { sync?: boolean; tz?: string };
+  const me = await desktopClient();
+  if (!me) return NextResponse.json({ error: "No one is signed up yet" }, { status: 409 });
+  const { supabase, user } = me;
+
+  let synced: { added: number; errors: number } | null = null;
+  if (body.sync !== false) {
+    const results = await syncAllForUser(user.id);
+    synced = { added: results.reduce((s, r) => s + r.added, 0), errors: results.filter((r) => r.error).length };
+  }
+
+  const today = dayIn(body.tz).toISOString().slice(0, 10);
+  // Affirm mail, every six hours or so, when the user connected Gmail. A failure is saved for Settings, never thrown.
+  let affirm: { read: number; new_events: number } | { error: string } | null = null;
+  if (body.sync !== false && readerOn()) {
+    const link = await loadLink(user.id);
+    const last = link?.row.last_sync_at ? Date.parse(link.row.last_sync_at) : 0;
+    if (link?.box.refresh_token && Date.now() - last > 5.5 * 3600 * 1000) {
+      const r = await syncAffirm(user.id, today).catch(() => ({ error: "failed" }));
+      affirm = "error" in r ? { error: r.error } : { read: r.read, new_events: r.new_events };
+    }
+  }
+  // Receipts: new store mail every six hours or so when the user turned the finder on (40 emails a time, so the tick
+  // stays well inside its time), and a new bank charge may be the one a waiting receipt paid for.
+  let receipts: { found: number; matched: number } | { error: string } | null = null;
+  if (body.sync !== false) {
+    const st = readerOn() ? await finderState(user.id).catch(() => null) : null;
+    const last = st?.receipts_sync_at ? Date.parse(st.receipts_sync_at) : 0;
+    if (st?.receipts_on && st.email && Date.now() - last > 5.5 * 3600 * 1000) {
+      const r = await syncReceipts(user.id, fetch, 40).catch(() => ({ error: "failed" }));
+      receipts = "error" in r ? { error: r.error } : { found: r.found, matched: r.matched };
+    } else if (synced?.added) {
+      receipts = { found: 0, matched: await matchReceipts(user.id).catch(() => 0) };
+    }
+  }
+  const tomorrow = new Date(Date.parse(today) + 864e5).toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const [{ cal, left: l }, nextCal] = await Promise.all([
+    loadLeft(supabase, user.id, today),
+    tomorrow.slice(0, 7) !== month ? loadCalendar(supabase, user.id, shiftMonth(month, 1), today) : null,
+  ]);
+  const due = [...cal.events, ...(nextCal?.events ?? [])].filter((e: CalEvent) => e.date === tomorrow && e.kind !== "income")
+    .map((e) => ({ key: e.key, name: e.name, amount: e.amount, kind: e.kind, note: e.note ?? null }));
+  return NextResponse.json({ today, tomorrow, synced, affirm, receipts, due, left: l ? { left: l.left, perDay: l.perDay, daysLeft: l.daysLeft, bills: l.bills, cards: l.cards, income: l.income } : null });
+}

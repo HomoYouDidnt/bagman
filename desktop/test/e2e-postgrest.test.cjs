@@ -1,0 +1,363 @@
+// The whole embedded desktop stack with the real PostgREST: own Postgres, PostgREST, sign-in service, gateway and
+// Bagman's built server, started the way the app starts them. Then Bagman is used like a person would: signed in
+// by the app, data written through the gateway under row security, and the main pages opened.
+// Needs the PostgREST binary in BAGMAN_TEST_POSTGREST (a folder) and desktop/app-server built; skipped otherwise.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { mkdtempSync, rmSync, chmodSync, existsSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { randomBytes, randomUUID } = require("node:crypto");
+const { startServices, GATEWAY_PORT, PLACEHOLDER_KEY } = require("../lib/services.cjs");
+const { findPostgrest } = require("../lib/postgrest.cjs");
+
+const appDir = join(__dirname, "..", "app-server");
+const binDir = process.env.BAGMAN_TEST_POSTGREST;
+const ready = existsSync(join(appDir, "server.js")) && !!binDir && !!findPostgrest([binDir]);
+const GW = `http://127.0.0.1:${GATEWAY_PORT}`;
+let dir, svc, jar, token, userId, vaultKey;
+const logs = [];
+
+const rest = (path, { key = PLACEHOLDER_KEY, bearer, ...init } = {}) =>
+  fetch(`${GW}/rest/v1${path}`, { ...init, headers: { apikey: key, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), "content-type": "application/json", origin: svc.siteUrl, ...(init.headers ?? {}) } });
+
+// @supabase/ssr keeps the session in one or more cookies: "base64-" + base64url(JSON), split into .0, .1, … when long.
+function sessionFrom(cookies) {
+  const parts = cookies.map((c) => c.split(";")[0]).filter((c) => c.startsWith("sb-127-auth-token"));
+  const one = parts.find((c) => c.startsWith("sb-127-auth-token="));
+  const raw = one ? one.slice(one.indexOf("=") + 1) : parts.sort().map((c) => c.slice(c.indexOf("=") + 1)).join("");
+  const s = decodeURIComponent(raw);
+  return JSON.parse(s.startsWith("base64-") ? Buffer.from(s.slice(7), "base64url").toString("utf8") : s);
+}
+
+before(async () => {
+  if (!ready) return;
+  dir = mkdtempSync(join(tmpdir(), "bagman-e2e-"));
+  chmodSync(dir, 0o777);
+  const secrets = { jwtSecret: randomBytes(48).toString("base64url"), dbPassword: randomBytes(24).toString("base64url"), authenticatorPassword: randomBytes(24).toString("base64url"), vaultKey: randomBytes(32).toString("base64url") };
+  vaultKey = secrets.vaultKey;
+  svc = await startServices({ dataDir: dir, appDir, binDirs: [binDir], settings: { mode: "embedded" }, secrets, log: (m) => logs.push(m) });
+  // A person who has finished Bagman's first-run questions, so the pages open instead of the welcome steps.
+  const made = await fetch(`${GW}/auth/v1/admin/users`, {
+    method: "POST",
+    headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ email: "me@bagman.local", email_confirm: true, user_metadata: { profile: { country: "US", currency: "USD", onboarding: "done" } } }),
+  });
+  assert.equal(made.status, 200, await made.clone().text());
+  userId = (await made.json()).id;
+});
+after(async () => {
+  await svc?.stop();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+test("PostgREST is up behind the gateway and every migration is in", { skip: !ready }, async () => {
+  const n = (await svc.pool.query("select count(*)::int n from public.schema_migrations")).rows[0].n;
+  assert.equal(n, require("node:fs").readdirSync(join(appDir, "supabase", "migrations")).filter((f) => f.endsWith(".sql")).length);
+  // As on Supabase after Bagman's 0002_tighten_grants: a visitor with only the public key is refused outright.
+  const anon = await rest("/accounts?select=id");
+  assert.equal(anon.status, 401, await anon.clone().text());
+  assert.equal((await anon.json()).code, "42501");
+});
+
+test("the app signs its person in, and the session works against PostgREST", { skip: !ready }, async () => {
+  const r = await fetch(`${svc.siteUrl}/auth/desktop?k=${svc.desktopKey}&next=/`, { redirect: "manual" });
+  assert.equal(r.status, 303, logs.slice(-30).join("\n"));
+  const cookies = r.headers.getSetCookie();
+  jar = cookies.map((c) => c.split(";")[0]).join("; ");
+  const s = sessionFrom(cookies);
+  token = s.access_token;
+  assert.equal(s.user.id, userId);
+  const me = await fetch(`${GW}/auth/v1/user`, { headers: { apikey: PLACEHOLDER_KEY, authorization: `Bearer ${token}` } });
+  assert.equal((await me.json()).user_metadata.profile.country, "US");
+});
+
+test("writes go through under row security: own manual account and spending", { skip: !ready }, async () => {
+  const acct = await rest("/accounts?select=id,user_id", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify({ name: "Test checking", type: "depository", subtype: "checking", current_balance: 2500, manual: true }) });
+  assert.equal(acct.status, 201, await acct.clone().text());
+  const [{ id: accountId, user_id }] = await acct.json();
+  assert.equal(user_id, userId);
+  const today = new Date().toISOString().slice(0, 10);
+  const tx = await rest("/transactions", { method: "POST", bearer: token, body: JSON.stringify([
+    { account_id: accountId, date: today, amount: 42.5, name: "Groceries", manual: true },
+    { account_id: accountId, date: today, amount: -1000, name: "Paycheck", manual: true },
+  ]) });
+  assert.equal(tx.status, 201, await tx.clone().text());
+  // A card carrying $300.25 from before plus a $40 charge today: "left this month" takes off the $40 put on it this
+  // month, not the carried balance (and a savings account doesn't count).
+  for (const a of [{ name: "Test card", type: "credit", subtype: "credit card", current_balance: 300.25 }, { name: "Test savings", type: "depository", subtype: "savings", current_balance: 9000 }]) {
+    const r = await rest("/accounts?select=id", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify({ ...a, manual: true }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    if (a.type !== "credit") continue;
+    const [{ id }] = await r.json();
+    const c = await rest("/transactions", { method: "POST", bearer: token, body: JSON.stringify([{ account_id: id, date: today, amount: 40, name: "Card lunch", manual: true }]) });
+    assert.equal(c.status, 201, await c.clone().text());
+  }
+  const mine = await rest("/transactions?select=name,amount&order=name", { bearer: token });
+  assert.deepEqual((await mine.json()).map((t) => t.name), ["Card lunch", "Groceries", "Paycheck"]);
+  // Plaid rows stay the bank's: a person can't add one by hand.
+  const fake = await rest("/accounts", { method: "POST", bearer: token, body: JSON.stringify({ name: "Fake", type: "depository", manual: false }) });
+  assert.ok(fake.status >= 400, `expected a refusal, got ${fake.status}`);
+});
+
+test("Subscriptions is a category a person can pick for a charge", { skip: !ready }, async () => {
+  const cats = await rest("/categories?select=id,label,kind&key=eq.SUBSCRIPTION&user_id=is.null", { bearer: token });
+  const [sub] = await cats.json();
+  assert.deepEqual({ label: sub?.label, kind: sub?.kind }, { label: "Subscriptions", kind: "spend" });
+  const [{ id }] = await (await rest("/transactions?select=id&name=eq.Groceries", { bearer: token })).json();
+  const set = await rest(`/transactions?id=eq.${id}`, { method: "PATCH", bearer: token, body: JSON.stringify({ category_id: sub.id }) });
+  assert.ok(set.status < 300, await set.clone().text());
+  const [t] = await (await rest(`/transactions?select=category:categories(key)&id=eq.${id}`, { bearer: token })).json();
+  assert.equal(t.category.key, "SUBSCRIPTION");
+});
+
+test("someone else signed in to the same database sees none of it", { skip: !ready }, async () => {
+  const other = await fetch(`${GW}/auth/v1/admin/generate_link`, {
+    method: "POST",
+    headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ type: "magiclink", email: "someone@else.local" }),
+  });
+  const { hashed_token, id: otherId } = await other.json();
+  const v = await fetch(`${GW}/auth/v1/verify`, { method: "POST", headers: { apikey: PLACEHOLDER_KEY, "content-type": "application/json" }, body: JSON.stringify({ type: "magiclink", token_hash: hashed_token }) });
+  const theirs = (await v.json()).access_token;
+  assert.ok(theirs);
+  for (const t of ["accounts", "transactions"]) {
+    const r = await rest(`/${t}?select=id`, { bearer: theirs });
+    assert.deepEqual(await r.json(), [], t);
+  }
+  // The desktop app is for one person; take the visitor out again so the app still knows whose money it is.
+  const del = await fetch(`${GW}/auth/v1/admin/users/${otherId}`, { method: "DELETE", headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}` } });
+  assert.equal(del.status, 200);
+});
+
+test("Bagman's pages open signed in, with the money on them", { skip: !ready }, async () => {
+  for (const path of ["/", "/calendar", "/debt", "/transactions", "/accounts", "/recurring", "/budgets", "/settings"]) {
+    const r = await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar }, redirect: "manual" });
+    const body = await r.text();
+    assert.equal(r.status, 200, `${path}: ${r.status} ${r.headers.get("location") ?? ""}\n${logs.slice(-20).join("\n")}`);
+    assert.doesNotMatch(body, /Application error|Something went wrong/i, path);
+    if (path === "/accounts") assert.match(body, /Test checking/, "the account added through PostgREST shows");
+  }
+  const home = await (await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } })).text();
+  assert.match(home, /left this month/i, "Home shows the left-this-month number");
+  assert.match(home, /\$3,41[78]/, "checking ($2,500 less $42.50 spent plus $1,000 pay) less $40 put on the card this month");
+  assert.doesNotMatch(home, /\$3,157/, "the card's carried $300.25 isn't taken off");
+  assert.match(home, /Safe to spend/, "and safe to spend a day");
+});
+
+test("background sync runs against the real stack", { skip: !ready }, async () => {
+  const r = await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey } });
+  assert.equal(r.status, 200, await r.clone().text());
+  const body = await r.json();
+  assert.equal(body.left?.left, 3417.5, JSON.stringify(body));
+  assert.equal(body.left.cards, 40, "the tray's number is Home's: checking less this month's card spending");
+});
+
+test("the weekly check-in says the same left this month as Home and the tray", { skip: !ready }, async () => {
+  const r = await fetch(`${svc.siteUrl}/api/checkins`, { method: "POST", headers: { cookie: jar, "content-type": "application/json" }, body: JSON.stringify({ refresh: true }) });
+  assert.equal(r.status, 200, await r.clone().text());
+  const { facts } = await r.json();
+  assert.equal(facts.leftBasis, "balance");
+  assert.equal(facts.left?.left, 3417.5, JSON.stringify(facts.left));
+  assert.equal(facts.left.cards, 40);
+});
+
+test("planned money: typed in once, on the calendar every month, counted in left this month", { skip: !ready }, async () => {
+  let today;
+  const tick = async () => {
+    const b = await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json();
+    today = b.today;
+    return b.left;
+  };
+  const before = await tick();
+  // A roommate's $250 toward the internet bill, on the last day of the month (31 falls back to it), so it's still to come
+  // unless today is that day. No user_id sent: it's the signed-in person's.
+  const add = await rest("/planned", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify([{ name: "Roommate, internet share", amount: 250, income: true, day: 31 }]) });
+  assert.equal(add.status, 201, await add.clone().text());
+  const [row] = await add.json();
+  assert.equal(row.user_id, userId);
+  const after = await tick();
+  const lastDay = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).getUTCDate();
+  const still = Number(today.slice(8)) < lastDay;
+  assert.equal(after.left, Math.round((before.left + (still ? 250 : 0)) * 100) / 100, JSON.stringify({ before, after }));
+  assert.equal(after.income - before.income, still ? 250 : 0);
+  const cal = await (await fetch(`${svc.siteUrl}/calendar`, { headers: { cookie: jar } })).text();
+  assert.match(cal, /Roommate, internet share/);
+  assert.match(cal, /Planned money/);
+  const next = await (await fetch(`${svc.siteUrl}/calendar?m=2031-02`, { headers: { cookie: jar } })).text();
+  assert.match(next, /Roommate, internet share/, "every month, years out");
+  // Paused: off the calendar and out of the number. Then removed.
+  const pause = await rest(`/planned?id=eq.${row.id}`, { method: "PATCH", bearer: token, body: JSON.stringify({ active: false }) });
+  assert.ok(pause.status < 300, await pause.clone().text());
+  assert.equal((await tick()).left, before.left);
+  // Nobody else can add one in this person's name.
+  const forged = await rest("/planned", { method: "POST", bearer: token, body: JSON.stringify([{ user_id: randomUUID(), name: "x", amount: 1, income: true, day: 1 }]) });
+  assert.ok(forged.status >= 400, "row security stops a planned item for another user");
+  const del = await rest(`/planned?id=eq.${row.id}`, { method: "DELETE", bearer: token });
+  assert.ok(del.status < 300);
+});
+
+test("Affirm mail: plans fold onto hand-added loans, new plans get one, a second run changes nothing", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  // A hand-added Affirm loan like the carry-over made ($54 a month), and made-up emails: that plan with one payment,
+  // a second plan with no loan yet, and one paid off.
+  const hand = (await q(`insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, debt_payment, included)
+    values ($1, 'Affirm: Lamp Works', 'loan', true, 400, '2026-12-01', 'affirm', 54, true) returning id`, [userId])).rows[0].id;
+  const ev = (id, kind, loan, merchant, amount, date, data = {}) =>
+    q("insert into public.affirm_events (user_id, message_id, kind, loan_id, merchant, amount, event_date, data) values ($1,$2,$3,$4,$5,$6,$7,$8)", [userId, id, kind, loan, merchant, amount, date, data]);
+  await ev("e1", "plan", "QX7P-2LMA", "Lamp Works", 300, "2026-12-01", { total: 324, schedule: [1, 2, 3, 4, 5, 6].map((m) => ({ date: `2027-0${m}-10`, amount: 54 })) });
+  await ev("e2", "payment", "QX7P-2LMA", "Lamp Works", 54, "2027-01-10", { next_amount: 54, next_due: "2027-02-10" });
+  await ev("e3", "plan", "NEWP-0001", "Tea Shop", 90, "2026-12-02", { total: 90, schedule: [{ date: "2027-01-02", amount: 30 }, { date: "2027-02-02", amount: 30 }, { date: "2027-03-02", amount: 30 }] });
+  await ev("e4", "plan", "DONE-0001", "Corner Books", 60, "2026-10-01", { total: 60, schedule: [] });
+  await ev("e5", "payoff", "DONE-0001", "Corner Books", 60, "2026-11-01");
+  await ev("e6", "other", null, null, null, null);
+  // Not execFileSync: the gateway it calls runs in this process.
+  const run = async () => JSON.parse((await require("node:util").promisify(require("node:child_process").execFile)(process.execPath, ["desktop/test/fixtures/affirm-apply.mjs"], {
+    cwd: join(__dirname, "..", ".."), encoding: "utf8", timeout: 60000, env: { ...process.env, SUPABASE_URL: GW, SERVICE_KEY: svc.serviceKey, USER_ID: userId, TODAY: "2027-01-15" } })).stdout);
+  assert.deepEqual(await run(), { plans_open: 2, plans_paid: 1, loans_linked: 1, loans_created: 1 });
+  const loans = (await q("select name, affirm_loan_id, current_balance::float8 owed, debt_payment::float8 pay, pay_day, subtype, public.balance(a)::float8 bal from public.accounts a where user_id = $1 and affirm_loan_id is not null order by name", [userId])).rows;
+  assert.deepEqual(loans, [
+    { name: "Affirm: Lamp Works", affirm_loan_id: "QX7P-2LMA", owed: 270, pay: 54, pay_day: 10, subtype: null, bal: 270 },
+    { name: "Affirm: Tea Shop", affirm_loan_id: "NEWP-0001", owed: 90, pay: 30, pay_day: 2, subtype: "bnpl", bal: 90 },
+  ]);
+  assert.equal((await q("select id from public.accounts where affirm_loan_id = 'QX7P-2LMA'")).rows[0].id, hand, "the existing loan, not a copy");
+  const plans = (await q("select loan_id, status, account_id is not null linked from public.affirm_plans where user_id = $1 order by loan_id", [userId])).rows;
+  assert.deepEqual(plans, [{ loan_id: "DONE-0001", status: "paid", linked: false }, { loan_id: "NEWP-0001", status: "open", linked: true }, { loan_id: "QX7P-2LMA", status: "open", linked: true }]);
+  assert.deepEqual(await run(), { plans_open: 2, plans_paid: 1, loans_linked: 0, loans_created: 0 }, "a second run adds nothing");
+  assert.equal((await q("select count(*)::int n from public.accounts where user_id = $1 and type = 'loan'", [userId])).rows[0].n, 2);
+
+  // The person sees their plans; the sealed sign-in never comes out, and Settings' reader answers.
+  const mine = await rest("/affirm_plans?select=loan_id", { bearer: token });
+  assert.equal((await mine.json()).length, 3);
+  const box = await rest("/gmail_link?select=box", { bearer: token });
+  assert.ok(box.status >= 400, "the sign-in table is the server's");
+  const status = await (await fetch(`${svc.siteUrl}/api/gmail`, { headers: { cookie: jar } })).json();
+  assert.deepEqual({ available: status.available, hasClient: status.hasClient, connected: status.connected, plans: status.plans.length }, { available: true, hasClient: false, connected: false, plans: 3 });
+  const post = (body, origin = svc.siteUrl) => fetch(`${svc.siteUrl}/api/gmail`, { method: "POST", headers: { cookie: jar, origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await post({ action: "client", client_id: "123456789-abcdefgh.apps.googleusercontent.com", client_secret: "GOCSPX-made_up" }, "http://evil.example")).status, 403, "only from Bagman's own page");
+  assert.equal((await post({ action: "client", client_id: "not-a-client", client_secret: "GOCSPX-made_up" })).status, 400);
+  assert.equal((await post({ action: "client", client_id: "123456789-abcdefgh.apps.googleusercontent.com", client_secret: "GOCSPX-made_up" })).status, 200);
+  const sealed = (await q("select box from public.gmail_link where user_id = $1", [userId])).rows[0].box;
+  assert.ok(sealed.startsWith("v1.") && !sealed.includes("GOCSPX"), "sealed at rest");
+  const connect = await (await post({ action: "connect" })).json();
+  const u = new URL(connect.url);
+  assert.equal(u.host, "accounts.google.com");
+  assert.equal(u.searchParams.get("scope"), "https://www.googleapis.com/auth/gmail.readonly");
+  assert.match(u.searchParams.get("redirect_uri"), /^http:\/\/127\.0\.0\.1:\d+\/api\/gmail\/callback$/);
+  // Google's answer with a state Bagman never made: nothing happens.
+  const forged = await fetch(`${svc.siteUrl}/api/gmail/callback?state=nope&code=x`);
+  assert.equal(forged.status, 400);
+  assert.match(await forged.text(), /Sign-in expired/);
+});
+
+test("receipts: added by hand or found in email, matched to the charge, shown only to their owner, exported for taxes", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const fs = require("node:fs");
+  const acct = (await q("insert into public.accounts (user_id, name, type, manual) values ($1, 'Receipt card', 'credit', true) returning id", [userId])).rows[0].id;
+  const charge = async (date, amount, name) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, $4, $5, $6) returning id", [userId, acct, `rc-${name}-${date}`, date, amount, name])).rows[0].id;
+  const lantern = await charge("2026-12-03", 21.2, "LANTERN HW 0042");
+  const kettle = await charge("2026-12-08", 33.1, "KETTLE PINE");
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const upload = (fields, origin = svc.siteUrl) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.append(k, v);
+    return fetch(`${svc.siteUrl}/api/receipts/upload`, { method: "POST", headers: { cookie: jar, origin }, body: f });
+  };
+  const file = (bytes, name, type) => new Blob([bytes], { type });
+  // From another site, a program dressed as a photo, or no file: refused.
+  assert.equal((await upload({ file: file(png, "r.png", "image/png") }, "http://evil.example")).status, 403);
+  const exe = await upload({ file: file(Buffer.from("MZ\x90\x00 made up"), "r.png", "image/png") });
+  assert.equal(exe.status, 400);
+  assert.match((await exe.json()).error, /isn't a photo or a PDF/);
+  assert.equal((await upload({ merchant: "x" })).status, 400);
+  // A photo with the amount and the day: saved on this computer and matched to its charge by itself.
+  const up = await upload({ file: file(png, "lantern.png", "image/png"), merchant: "Lantern Hardware", amount: "$21.20", date: "2026-12-01", tax: "on" });
+  assert.equal(up.status, 200, await up.clone().text());
+  assert.equal((await up.json()).matched, true);
+  const [r] = (await q("select id, transaction_id, matched, tax, files from public.receipts where user_id = $1 and source = 'upload'", [userId])).rows;
+  assert.deepEqual({ txn: r.transaction_id, matched: r.matched, tax: r.tax }, { txn: lantern, matched: "auto", tax: true });
+  const name = r.files[0].file;
+  assert.match(name, /^[0-9a-f]{64}\.png$/);
+  assert.ok(fs.existsSync(join(dir, "receipts", name)), "kept in the data folder");
+  // The file: its owner gets it, as what it is; any other name, nothing.
+  const got = await fetch(`${svc.siteUrl}/api/receipts/file/${name}`, { headers: { cookie: jar } });
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get("content-type"), "image/png");
+  assert.equal(got.headers.get("x-content-type-options"), "nosniff");
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+  assert.equal((await fetch(`${svc.siteUrl}/api/receipts/file/${name}`)).status, 401, "signed out");
+  assert.equal((await fetch(`${svc.siteUrl}/api/receipts/file/${"c".repeat(64)}.png`, { headers: { cookie: jar } })).status, 404);
+  assert.equal((await fetch(`${svc.siteUrl}/api/receipts/file/..%2Fsecrets.bin`, { headers: { cookie: jar } })).status, 404);
+  // Row security: no adding a receipt through the database's own door.
+  const forged = await rest("/receipts", { method: "POST", bearer: token, body: JSON.stringify([{ source: "upload", files: [{ file: name }] }]) });
+  assert.ok(forged.status >= 400, "only the server adds receipts");
+
+  // Email: a made-up Gmail with a receipt (HTML and a PDF), its shipping note, a second email about the same order and
+  // a newsletter. One receipt, the PDF kept, outside pictures and links gone, matched to its charge.
+  const find = async (seal) => JSON.parse((await require("node:util").promisify(require("node:child_process").execFile)(process.execPath, ["desktop/test/fixtures/receipt-find.mjs"], {
+    cwd: join(__dirname, "..", ".."), encoding: "utf8", timeout: 60000,
+    env: { ...process.env, SUPABASE_URL: GW, SERVICE_KEY: svc.serviceKey, BAGMAN_VAULT_KEY: vaultKey, BAGMAN_DATA_DIR: dir, USER_ID: userId, SEAL: seal ? "1" : "" } })).stdout);
+  const first = await find(true);
+  assert.deepEqual(first.result, { looked: 4, found: 1, same_order: 1, matched: 1, more: false }, JSON.stringify(first));
+  const [e] = (await q("select merchant, amount::float8 amount, receipt_date::text d, order_ref, transaction_id, files from public.receipts where user_id = $1 and source = 'email'", [userId])).rows;
+  assert.deepEqual({ m: e.merchant, a: e.amount, d: e.d, o: e.order_ref, t: e.transaction_id }, { m: "Kettle & Pine", a: 33.1, d: "2026-12-07", o: "KP-55120", t: kettle });
+  assert.deepEqual(e.files.map((f) => f.mime), ["text/html", "application/pdf"]);
+  const copy = fs.readFileSync(join(dir, "receipts", e.files[0].file), "utf8");
+  assert.ok(copy.includes("$33.10") && !/\ssrc="https:\/\/pixel/.test(copy) && !/\shref="https:\/\/track/.test(copy), copy);
+  const html = await fetch(`${svc.siteUrl}/api/receipts/file/${e.files[0].file}`, { headers: { cookie: jar } });
+  assert.match(html.headers.get("content-security-policy"), /default-src 'none'.*sandbox/);
+  const again = await find(false);
+  assert.equal(again.result.looked, 4, "nothing read twice");
+  assert.deepEqual(again.calls.filter((c) => c.includes("/messages/")), [], "no email opened a second time");
+
+  // The page lists both; the tax export has the spreadsheet and both receipts' files.
+  const page = await (await fetch(`${svc.siteUrl}/receipts`, { headers: { cookie: jar } })).text();
+  assert.match(page, /Lantern Hardware/);
+  assert.match(page, /Kettle &amp; Pine/);
+  const zip = await fetch(`${svc.siteUrl}/api/receipts/export?from=2026-01-01&to=2026-12-31`, { headers: { cookie: jar } });
+  assert.equal(zip.headers.get("content-type"), "application/zip");
+  const zipped = Buffer.from(await zip.arrayBuffer());
+  assert.equal(zipped.subarray(0, 2).toString(), "PK");
+  for (const n of ["receipts.csv", "receipts/2026-12-01 Lantern Hardware 21.20.png", "receipts/2026-12-07 Kettle & Pine 33.10.pdf"]) assert.ok(zipped.includes(Buffer.from(n)), n);
+  const taxOnly = Buffer.from(await (await fetch(`${svc.siteUrl}/api/receipts/export?tax=1`, { headers: { cookie: jar } })).arrayBuffer());
+  assert.ok(taxOnly.includes(Buffer.from("Lantern")) && !taxOnly.includes(Buffer.from("Kettle")), "only the one marked for taxes");
+
+  // Wrong charge: unmatched, and the matcher leaves it alone. Delete: the row and its file go.
+  const post = (body) => fetch(`${svc.siteUrl}/api/receipts`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await post({ action: "match", id: r.id, txn: null })).status, 200);
+  await post({ action: "match_all" });
+  assert.deepEqual((await q("select transaction_id, matched from public.receipts where id = $1", [r.id])).rows[0], { transaction_id: null, matched: "hand" });
+  assert.equal((await post({ action: "delete", id: r.id })).status, 200);
+  assert.equal((await q("select count(*)::int n from public.receipts where id = $1", [r.id])).rows[0].n, 0);
+  assert.ok(!fs.existsSync(join(dir, "receipts", name)), "its file is gone");
+});
+
+test("repeat payments found by a sync wait on the calendar until the person adds them", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const tick = async () => (await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json());
+  const before = await tick();
+  const today = before.today;
+  const lastDay = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).getUTCDate();
+  const day = Math.min(Number(today.slice(8)) + 1, lastDay);
+  const next = `${today.slice(0, 8)}${String(day).padStart(2, "0")}`;
+  const last = new Date(Date.parse(next) - 30 * 864e5).toISOString().slice(0, 10);
+  // Inserted the way a sync does: nothing said about review or shown.
+  const id = (await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status)
+    values ($1, 'bagman:e2e:quillstream', 'Quillstream Plus', 'MONTHLY', 13.37, $2, $3, false, 'MATURE') returning id, active`, [userId, last, next])).rows[0];
+  assert.equal(id.active, false);
+  assert.equal((await tick()).left.left, before.left.left, "not counted before it's added");
+  const page = await (await fetch(`${svc.siteUrl}/calendar`, { headers: { cookie: jar } })).text();
+  assert.match(page, /repeat payment/);
+  assert.match(page, /Quillstream Plus/);
+  const review = (body, origin = svc.siteUrl) => fetch(`${svc.siteUrl}/api/calendar/review`, { method: "POST", headers: { cookie: jar, origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await review({ add: true, items: [{ kind: "stream", id: id.id }] }, "https://evil.example")).status, 403);
+  assert.equal((await review({ add: true, items: [{ kind: "stream", id: "nope" }] })).status, 400);
+  const r = await review({ add: true, items: [{ kind: "stream", id: id.id }] });
+  assert.deepEqual(await r.json(), { ok: true, done: 1 });
+  assert.deepEqual((await q("select active, cal_review from public.recurring where id = $1", [id.id])).rows[0], { active: true, cal_review: "yes" });
+  const after = await tick();
+  if (next > today) assert.equal(after.left.left, Math.round((before.left.left - 13.37) * 100) / 100, "counted once added");
+  // Answering again changes nothing: only waiting ones move.
+  assert.deepEqual(await (await review({ add: false, items: [{ kind: "stream", id: id.id }] })).json(), { ok: true, done: 0 });
+  await q("delete from public.recurring where id = $1", [id.id]);
+});

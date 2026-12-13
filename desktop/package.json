@@ -1,0 +1,81 @@
+{
+  "name": "bagman-desktop",
+  "productName": "Bagman",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Bagman, the private money app, as a desktop app",
+  "main": "main.cjs",
+  "bagman": {
+    "updateRepo": "HomoYouDidnt/bagman"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "prepare-app": "node scripts/prepare-app.mjs",
+    "dist": "node scripts/prepare-app.mjs && electron-builder --win"
+  },
+  "dependencies": {
+    "embedded-postgres": "^17.12.0-beta.19",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.bagman.desktop",
+    "productName": "Bagman",
+    "asar": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "lib/**",
+      "ui/**",
+      "build/icon.png",
+      "build/tray.png",
+      "build/update-key.pem",
+      "package.json",
+      "node_modules/**",
+      "!node_modules/@embedded-postgres/linux-*/**",
+      "!node_modules/@embedded-postgres/darwin-*/**",
+      "!node_modules/electron/**",
+      "!node_modules/electron-builder/**"
+    ],
+    "extraResources": [
+      {
+        "from": "app-server",
+        "to": "app-server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "vendor/postgrest",
+        "to": "postgrest",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE.txt"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.cjs"
+  }
+}

@@ -1,0 +1,250 @@
+// Bagman's own migrations, every one, on the app's own Postgres with the desktop's Supabase stand-ins.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { mkdtempSync, rmSync, chmodSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { execFileSync } = require("node:child_process");
+const { startDb } = require("../lib/db.cjs");
+
+const root = join(__dirname, "..", "..");
+let dir, db;
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "bagman-mig-"));
+  chmodSync(dir, 0o777);
+  db = await startDb({ dir: join(dir, "db"), port: 54393, password: "pw-mig", authenticatorPassword: "auth-pw" });
+});
+after(async () => {
+  await db?.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const migrate = () =>
+  execFileSync(process.execPath, ["desktop/test/fixtures/run-migrations.mjs"], { cwd: root, env: { ...process.env, SUPABASE_DB_URL: db.url }, encoding: "utf8" });
+
+test("all migrations apply, and a second run has nothing to do", async () => {
+  const out = migrate();
+  const files = require("node:fs").readdirSync(join(root, "supabase", "migrations")).filter((f) => f.endsWith(".sql"));
+  const { rows } = await db.pool.query("select count(*)::int as n from public.schema_migrations");
+  assert.equal(rows[0].n, files.length, out);
+  migrate();
+  assert.equal((await db.pool.query("select count(*)::int as n from public.schema_migrations")).rows[0].n, files.length);
+});
+
+test("row security: a signed-in user sees only their own rows; anon sees none", async () => {
+  const c = await db.pool.connect();
+  const a = "aaaaaaaa-0000-0000-0000-000000000001", b = "bbbbbbbb-0000-0000-0000-000000000002";
+  try {
+    await c.query("insert into auth.users (id, email) values ($1, 'a@bagman.test'), ($2, 'b@bagman.test') on conflict do nothing", [a, b]);
+    await c.query("insert into public.categories (user_id, key, label, icon, color, kind) values ($1, 'b_only', 'B only', 'x', '#000', 'spend') on conflict do nothing", [b]);
+    await c.query("begin");
+    await c.query("set local role authenticated");
+    await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: a, role: "authenticated" })]);
+    const mine = await c.query("select user_id from public.categories");
+    assert.ok(mine.rows.length > 0);
+    assert.ok(mine.rows.every((r) => r.user_id === a || r.user_id === null)); // built-in categories are shared
+    await c.query("rollback");
+    await c.query("begin");
+    await c.query("set local role anon");
+    const none = await c.query("select count(*)::int as n from public.categories").catch((e) => ({ rows: [{ n: e.code === "42501" ? 0 : -1 }] }));
+    assert.equal(none.rows[0].n, 0);
+    await c.query("rollback");
+    // home_balance is for signed-in users only, like on Supabase
+    const g = await c.query("select has_function_privilege('anon', 'public.home_balance(public.accounts)', 'execute') as anon, has_function_privilege('authenticated', 'public.home_balance(public.accounts)', 'execute') as authd").catch(() => null);
+    if (g) assert.deepEqual(g.rows[0], { anon: false, authd: true });
+  } finally {
+    c.release();
+  }
+});
+
+test("0036 moves the built-in sign-in and found charges to Bagman's names, rows still theirs", async () => {
+  const u = "dddddddd-0000-0000-0000-000000000036";
+  await db.pool.query("insert into auth.users (id, email) values ($1, 'me@' || 'broke.local')", [u]);
+  await db.pool.query(
+    `insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount)
+     values ($1, 'broke' || ':out:netflix', 'Netflix', 'MONTHLY', 15.49), ($1, 'broke' || ':out:spotify', 'Spotify', 'MONTHLY', 11.99),
+            ($1, 'bagman:out:spotify', 'Spotify', 'MONTHLY', 11.99), ($1, 'plaid-stream-1', 'Rent', 'MONTHLY', 1500)`, [u]);
+  await db.pool.query("delete from public.schema_migrations where name like '0036%'");
+  migrate();
+  const { rows } = await db.pool.query("select id, email from auth.users where id = $1", [u]);
+  assert.deepEqual(rows, [{ id: u, email: "me@bagman.local" }]);
+  const ids = (await db.pool.query("select plaid_stream_id from public.recurring where user_id = $1 order by 1", [u])).rows.map((r) => r.plaid_stream_id);
+  assert.deepEqual(ids, ["bagman:out:netflix", "bagman:out:spotify", "plaid-stream-1"]);
+  migrate(); // and again: nothing changes
+  assert.equal((await db.pool.query("select count(*)::int n from public.recurring where user_id = $1", [u])).rows[0].n, 3);
+});
+
+test("0037: a loan the Gmail reader keeps up to date takes what's owed from it alone; the sign-in table is server-only", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000037";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'gmail@bagman.test')", [u]);
+  const acct = async (name, extra = {}) => (await q(
+    `insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, debt_payment, affirm_loan_id)
+     values ($1, $2, $3, true, $4, '2026-12-01', $5, $6, $7) returning id`,
+    [u, name, extra.type ?? "loan", extra.balance ?? 100, extra.match ?? "affirm", extra.pay ?? 20, extra.loan ?? null])).rows[0].id;
+  const checking = await acct("Checking", { type: "depository", match: null, pay: null });
+  const plain = await acct("Affirm: by hand"), read = await acct("Affirm: from mail", { loan: "QX7P-2LMA" });
+  for (const [i, loan] of [[1, plain], [2, read]]) {
+    const t = (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, '2026-12-05', 20, 'AFFIRM PAYMENT') returning id", [u, checking, `t37-${i}`])).rows[0].id;
+    await q("insert into public.loan_payments (transaction_id, account_id, user_id) values ($1, $2, $3)", [t, loan, u]);
+  }
+  const bal = async (id) => Number((await q("select public.balance(a) as b from public.accounts a where id = $1", [id])).rows[0].b);
+  assert.equal(await bal(plain), 80, "a hand-kept loan: less the bank payment");
+  assert.equal(await bal(read), 100, "a mail-kept loan: the bank payment is already in what the emails say");
+  // One account per plan.
+  await assert.rejects(acct("Affirm: twice", { loan: "QX7P-2LMA" }), /accounts_affirm_loan/);
+
+  const c = await db.pool.connect();
+  try {
+    await q("insert into public.gmail_link (user_id, box) values ($1, 'v1.x.y.z')", [u]);
+    await q("insert into public.affirm_plans (user_id, loan_id, status, remaining) values ($1, 'QX7P-2LMA', 'open', 100)", [u]);
+    // Each check in its own transaction, as the signed-in user: a refused query ends the transaction it's in.
+    const asUser = async (sql, args) => {
+      await c.query("begin");
+      try {
+        await c.query("set local role authenticated");
+        await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+        return await c.query(sql, args);
+      } finally {
+        await c.query("rollback");
+      }
+    };
+    await assert.rejects(asUser("select box from public.gmail_link"), (e) => e.code === "42501", "not even the user reads the sealed sign-in");
+    assert.equal((await asUser("select count(*)::int n from public.affirm_plans")).rows[0].n, 1);
+    await assert.rejects(asUser("update public.affirm_plans set remaining = 0"), (e) => e.code === "42501");
+    await assert.rejects(asUser("update public.accounts set affirm_loan_id = 'X' where id = $1", [plain]), (e) => e.code === "42501");
+  } finally {
+    c.release();
+  }
+});
+
+test("0038: a car loan's own rows (payment, principal, interest) aren't income; the checking side stays a loan payment", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000038";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'car@bagman.test')", [u]);
+  const acct = async (name, type) => (await q("insert into public.accounts (user_id, name, type) values ($1, $2, $3) returning id", [u, name, type])).rows[0].id;
+  const checking = await acct("Checking", "depository"), car = await acct("Car loan", "loan");
+  const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0]?.id ?? null;
+  const [income, loanPay] = [await cat("INCOME"), await cat("LOAN_PAYMENTS")];
+  let n = 0;
+  const tx = (account, amount, name, category) => q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, category_id) values ($1, $2, $3, '2026-11-26', $4, $5, $6)",
+    [u, account, `t38-${++n}`, amount, name, category]);
+  await tx(checking, -1500, "PAYROLL", income);
+  await tx(checking, 400, "BANK LOAN PAYMENT", loanPay);
+  await tx(car, -400, "PAYMENT", loanPay);
+  await tx(car, -310, "PRINCIPAL", income); // as the old rule filed it
+  await tx(car, -90, "INTEREST", null);
+  const c = await db.pool.connect();
+  try {
+    const asUser = async (sql, args) => {
+      await c.query("begin");
+      try {
+        await c.query("set local role authenticated");
+        await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+        return (await c.query(sql, args)).rows;
+      } finally {
+        await c.query("rollback");
+      }
+    };
+    const [m] = await asUser("select sum(income)::float income, sum(spend)::float spend from public.money_rows('2026-11-01', '2026-11-30')");
+    assert.deepEqual(m, { income: 1500, spend: 0 }, "pay only; the loan's split isn't income and the payment isn't spend");
+    const [all] = await asUser("select money_in::float, money_out::float from public.txn_totals(start_date => '2026-11-01')");
+    assert.deepEqual(all, { money_in: 1500, money_out: 0 });
+    const [onCar] = await asUser("select money_in::float from public.txn_totals(acct => $1)", [car]);
+    assert.equal(onCar.money_in, 400, "picking the loan shows its own rows (payment row is a transfer)");
+    // Recurring "income" on the loan or a card goes; real pay and the checking side's bill stay.
+    const card = await acct("Card", "credit");
+    const stream = (account, name, income) => q("insert into public.recurring (user_id, plaid_stream_id, account_id, merchant_name, frequency, average_amount, is_income) values ($1, $2, $3, $4, 'MONTHLY', 100, $5)",
+      [u, `s38-${name}`, account, name, income]);
+    await stream(car, "PRINCIPAL", true); await stream(card, "CARD PAYMENT", true); await stream(checking, "PAYROLL", true); await stream(checking, "ICPAYMENT", false);
+    const sql = require("node:fs").readFileSync(join(root, "supabase/migrations/0038_loan_rows_not_cash.sql"), "utf8");
+    await q(sql.slice(sql.indexOf("delete from public.recurring")));
+    const left = (await q("select merchant_name from public.recurring where user_id = $1 order by 1", [u])).rows.map((r) => r.merchant_name);
+    assert.deepEqual(left, ["ICPAYMENT", "PAYROLL"]);
+  } finally {
+    c.release();
+  }
+});
+
+test("0039: receipts are the user's own; only the server adds one; a match must be the user's own charge", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000039", other = "eeeeeeee-0000-0000-0000-000000000040";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'r@bagman.test'), ($2, 'o@bagman.test')", [u, other]);
+  const acct = async (who) => (await q("insert into public.accounts (user_id, name, type) values ($1, 'Checking', 'depository') returning id", [who])).rows[0].id;
+  const txn = async (who, n) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, '2026-12-02', 21.2, 'LANTERN HW') returning id", [who, await acct(who), n])).rows[0].id;
+  const mine = await txn(u, "t39-a"), theirs = await txn(other, "t39-b");
+  const rid = (await q("insert into public.receipts (user_id, source, merchant, amount, receipt_date, files) values ($1, 'upload', 'Lantern', 21.2, '2026-12-01', $2) returning id",
+    [u, JSON.stringify([{ file: `${"a".repeat(64)}.pdf`, name: "r.pdf", mime: "application/pdf", size: 8 }])])).rows[0].id;
+  await assert.rejects(q("update public.receipts set transaction_id = $1 where id = $2", [theirs, rid]), /isn't yours/);
+  const c = await db.pool.connect();
+  const asUser = async (who, sql, args) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who, role: "authenticated" })]);
+      const r = (await c.query(sql, args)).rows;
+      await c.query("commit");
+      return r;
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    }
+  };
+  try {
+    assert.equal((await asUser(other, "select count(*)::int n from public.receipts")).at(0).n, 0, "someone else sees none");
+    await assert.rejects(asUser(u, "insert into public.receipts (source, files) values ('upload', '[]')"), /permission denied/);
+    await assert.rejects(asUser(u, "update public.receipts set files = '[]' where id = $1", [rid]), /permission denied/);
+    await assert.rejects(asUser(u, "update public.receipts set transaction_id = $1 where id = $2", [theirs, rid]), /isn't yours/);
+    await asUser(u, "update public.receipts set transaction_id = $1, matched = 'hand', tax = true where id = $2", [mine, rid]);
+    assert.deepEqual((await q("select transaction_id, matched, tax from public.receipts where id = $1", [rid])).rows[0], { transaction_id: mine, matched: "hand", tax: true });
+    await assert.rejects(asUser(u, "select * from public.receipt_mail"), /permission denied/);
+    // The charge going away (a pending one replaced by the posted one) leaves the receipt, unmatched.
+    await q("delete from public.transactions where id = $1", [mine]);
+    assert.equal((await q("select transaction_id from public.receipts where id = $1", [rid])).rows[0].transaction_id, null);
+    assert.equal((await asUser(u, "delete from public.receipts where id = $1 returning id", [rid])).length, 1);
+  } finally {
+    c.release();
+  }
+});
+
+test("0040: a repeat payment found from now on waits for review, hidden; the user's answer and shown move together", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000041";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'cal@bagman.test')", [u]);
+  const ins = async (name, extra = "") => (await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, is_income, active${extra ? ", cal_review" : ""})
+    values ($1, $2, $2, 'MONTHLY', 10, false, true${extra ? ", $3" : ""}) returning id, active, cal_review`, extra ? [u, name, extra] : [u, name])).rows[0];
+  const found = await ins("bagman:found");
+  assert.deepEqual([found.active, found.cal_review], [false, "new"], "a sync's insert asks first, even if it says shown");
+  const demo = await ins("demo", "yes");
+  assert.deepEqual([demo.active, demo.cal_review], [true, "yes"]);
+  // A sync re-finding it (upsert on the stream id) leaves it waiting and hidden.
+  await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, is_income) values ($1, 'bagman:found', 'Found', 'MONTHLY', 12, false)
+    on conflict (plaid_stream_id) do update set average_amount = excluded.average_amount`, [u]);
+  assert.deepEqual((await q("select active, cal_review, average_amount::float a from public.recurring where id = $1", [found.id])).rows[0], { active: false, cal_review: "new", a: 12 });
+  const loan = (await q("insert into public.accounts (user_id, name, type, manual, cal_review) values ($1, 'Affirm: Lamp', 'loan', true, 'new') returning id", [u])).rows[0].id;
+  const c = await db.pool.connect();
+  const asUser = async (sql, args) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+      const r = (await c.query(sql, args)).rows;
+      await c.query("commit");
+      return r;
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    }
+  };
+  try {
+    await assert.rejects(asUser("update public.recurring set active = true where id = $1", [found.id]), /Review it first/);
+    await asUser("update public.recurring set active = true, cal_review = 'yes' where id = $1", [found.id]);
+    assert.deepEqual((await q("select active, cal_review from public.recurring where id = $1", [found.id])).rows[0], { active: true, cal_review: "yes" });
+    await asUser("update public.recurring set active = false, cal_review = 'no' where id = $1", [demo.id]);
+    await asUser("update public.accounts set cal_review = 'yes' where id = $1", [loan]);
+    assert.equal((await q("select cal_review from public.accounts where id = $1", [loan])).rows[0].cal_review, "yes");
+    await assert.rejects(asUser("update public.recurring set cal_review = 'maybe' where id = $1", [found.id]), /check/);
+  } finally {
+    c.release();
+  }
+});

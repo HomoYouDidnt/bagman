@@ -1,0 +1,60 @@
+// Release tools for Bagman's updates. The private key never goes in the repo or on GitHub.
+//
+//   node scripts/release.mjs keygen <folder outside the repo>
+//       Makes an Ed25519 key pair: the private key goes in that folder (readable by you only), the public key in
+//       build/update-key.pem, which ships in the app. Do this once. Losing the private key means users have to
+//       download the next version by hand.
+//
+//   node scripts/release.mjs sign <private key file>
+//       After `npm run dist`: writes dist/release/ with the zip, bagman-update.json and bagman-update.json.sig for
+//       this version, then checks the signature against build/update-key.pem. Upload those three files to a GitHub
+//       release tagged v<version>.
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const desktop = resolve(here, "..");
+const repo = resolve(desktop, "..");
+const pubPath = join(desktop, "build", "update-key.pem");
+const [cmd, arg] = process.argv.slice(2);
+
+const inside = (p) => !relative(repo, resolve(p)).startsWith("..");
+
+if (cmd === "keygen") {
+  if (!arg) throw new Error("Say where the private key goes: node scripts/release.mjs keygen <folder outside the repo>");
+  if (inside(arg)) throw new Error("The private key can't go inside the repo.");
+  const priv = join(resolve(arg), "bagman-update-key.private.pem");
+  if (existsSync(priv) || existsSync(pubPath)) throw new Error("A key is already there; not replacing it.");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  mkdirSync(resolve(arg), { recursive: true });
+  writeFileSync(priv, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  writeFileSync(pubPath, publicKey.export({ type: "spki", format: "pem" }));
+  console.log(`Private key: ${priv} (keep it safe, never commit it)\nPublic key: ${pubPath} (commit this one)`);
+} else if (cmd === "sign") {
+  if (!arg) throw new Error("Say which private key: node scripts/release.mjs sign <private key file>");
+  if (inside(arg)) throw new Error("The private key shouldn't be inside the repo.");
+  const version = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version;
+  const file = `Bagman-${version}-win.zip`;
+  const zip = join(desktop, "dist", file);
+  if (!existsSync(zip)) throw new Error(`No ${file} in dist. Run npm run dist first.`);
+  const sha256 = await new Promise((res, rej) => {
+    const h = createHash("sha256");
+    createReadStream(zip).on("data", (c) => h.update(c)).on("error", rej).on("end", () => res(h.digest("hex")));
+  });
+  const manifest = Buffer.from(JSON.stringify({ app: "bagman-desktop", version, file, size: statSync(zip).size, sha256 }, null, 2) + "\n");
+  const key = createPrivateKey(readFileSync(arg));
+  const sig = sign(null, manifest, key);
+  if (!existsSync(pubPath) || !verify(null, manifest, createPublicKey(readFileSync(pubPath)), sig))
+    throw new Error("This key doesn't match build/update-key.pem, so the app would turn the release down.");
+  const out = join(desktop, "dist", "release");
+  mkdirSync(out, { recursive: true });
+  copyFileSync(zip, join(out, file));
+  writeFileSync(join(out, "bagman-update.json"), manifest);
+  writeFileSync(join(out, "bagman-update.json.sig"), sig.toString("base64") + "\n");
+  console.log(`Signed ${file} (${version}). Upload everything in ${out} to a release tagged v${version}.`);
+} else {
+  console.log("Use: node scripts/release.mjs keygen <folder> | sign <private key file>");
+  process.exitCode = 1;
+}

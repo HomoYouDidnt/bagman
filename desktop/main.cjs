@@ -1,0 +1,484 @@
+// Bagman as a desktop app: one window, a tray icon, and everything Bagman needs started and stopped for you.
+// Closing the window keeps Bagman in the tray, where it syncs your banks every few hours, warns you the day before a
+// bill and backs up your data once a day. Quit from the tray to stop it.
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorage, nativeImage, powerMonitor, session } = require("electron");
+const { appendFileSync, existsSync, mkdirSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { loadSettings, saveSettings, loadSecrets } = require("./lib/config.cjs");
+const { startServices } = require("./lib/services.cjs");
+const { findPostgrest } = require("./lib/postgrest.cjs");
+const { dailyBackup } = require("./lib/backup.cjs");
+const { runCarryOver } = require("./lib/carry-over.cjs");
+const { renameEnvKeys } = require("./lib/legacy-names.cjs");
+const { callTick, newReminders, reminderText, leftLine, syncNote } = require("./lib/tick.cjs");
+const updater = require("./lib/updater.cjs");
+
+const APP_ID = "com.bagman.desktop";
+app.setAppUserModelId(APP_ID); // Windows shows notifications under this name
+
+// Tests point this elsewhere; a normal start never sets it. Otherwise %APPDATA%\Bagman. Set before the
+// single-instance lock, which lives there.
+const earlyLog = [];
+if (process.env.BAGMAN_DESKTOP_DATA) app.setPath("userData", process.env.BAGMAN_DESKTOP_DATA);
+else app.setPath("userData", join(app.getPath("appData"), "Bagman"));
+if (!app.requestSingleInstanceLock()) app.exit(0);
+const dataDir = app.getPath("userData");
+const logDir = join(dataDir, "logs");
+const appDir = app.isPackaged ? join(process.resourcesPath, "app-server") : join(__dirname, "app-server");
+const binDirs = process.env.BAGMAN_DESKTOP_BIN ? [process.env.BAGMAN_DESKTOP_BIN] : app.isPackaged ? [join(process.resourcesPath, "postgrest")] : [join(__dirname, "vendor", "postgrest")];
+const icon = (f) => join(__dirname, "build", f);
+const startHidden = process.argv.includes("--hidden");
+
+let win = null;
+let tray = null;
+let services = null;
+let settings = null;
+let secrets = null;
+let quitting = false;
+let tickTimer = null;
+let lastLeft = null;
+let lastSyncNote = null;
+let tickRunning = false;
+let updateReady = null; // { manifest, zip } once a signed update is downloaded and checked
+let updateChecking = false;
+let updateTimer = null;
+
+// ---- log: one file in the data folder, kept under 5 MB. Keys and tokens are never written to it.
+function log(line) {
+  try {
+    mkdirSync(logDir, { recursive: true });
+    const p = join(logDir, "bagman.log");
+    if (existsSync(p) && statSync(p).size > 5 * 1024 * 1024) renameSync(p, join(logDir, "bagman.old.log"));
+    const clean = String(line).replace(/(eyJ[\w-]+\.[\w-]+\.[\w-]+)|(access-(sandbox|production|development)-[\w-]+)|(postgres(ql)?:\/\/[^@\s]+@)/g, "[hidden]");
+    appendFileSync(p, `${new Date().toISOString()} ${clean}\n`);
+  } catch {}
+}
+for (const line of earlyLog.splice(0)) log(line);
+
+const crypt = () => ({
+  available: safeStorage.isEncryptionAvailable(),
+  encrypt: (t) => safeStorage.encryptString(t),
+  decrypt: (b) => safeStorage.decryptString(b),
+});
+
+function say(text) {
+  log(`[status] ${text}`);
+  if (win && !win.isDestroyed() && win.webContents.getURL().startsWith("file:")) win.webContents.send("desktop:status", text);
+}
+
+// ---- outside connections from Bagman's window: its own server, Plaid (Link and logos) and the allowed list only.
+// Bank sign-in pop-ups that Plaid opens are separate windows and go to the bank's own site, so they aren't limited.
+const { hostsFrom, makeAllowed } = require("./lib/outbound.cjs");
+const blockedSeen = new Set();
+function guardWindowRequests() {
+  const allowed = makeAllowed(hostsFrom(settings.allowHosts));
+  session.defaultSession.setSpellCheckerDictionaryDownloadURL("http://127.0.0.1:9/"); // no dictionary downloads
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ["*://*/*", "ws://*/*", "wss://*/*"] }, (d, done) => {
+    if (!win || d.webContentsId !== win.webContents.id) return done({});
+    let host;
+    try {
+      host = new URL(d.url).hostname;
+    } catch {
+      return done({});
+    }
+    if (allowed(host)) return done({});
+    if (!blockedSeen.has(host)) {
+      blockedSeen.add(host);
+      log(`[blocked] window request to ${host} refused (not on Bagman's allowed list)`);
+    }
+    done({ cancel: true });
+  });
+}
+
+// ---- the window
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 380,
+    minHeight: 560,
+    title: "Bagman",
+    icon: icon(process.platform === "win32" ? "icon.ico" : "icon.png"),
+    backgroundColor: "#f6f5f1",
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: { preload: join(__dirname, "ui", "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
+  });
+  win.once("ready-to-show", () => {
+    if (!startHidden) win.show();
+  });
+  win.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
+    if (!settings.toldAboutTray) {
+      settings.toldAboutTray = true;
+      saveSettings(dataDir, settings);
+      notify("Bagman is still running", `It's in the tray by the clock, syncing your banks every ${settings.syncHours} hours. Quit from there to stop it.`);
+    }
+  });
+  guardNavigation(win.webContents);
+  win.loadFile(join(__dirname, "ui", "start.html"));
+}
+
+function showWindow() {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+const appOrigin = () => (services ? new URL(services.siteUrl).origin : null);
+const signInUrl = (next = "/") => `${services.siteUrl}/auth/desktop?k=${encodeURIComponent(services.desktopKey)}&next=${encodeURIComponent(next)}`;
+const openOutside = (url) => {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+};
+
+// Bagman's pages stay in the window; any other address opens in your browser. Bank sign-in pop-ups (Plaid) open as
+// small windows of their own so they can hand back to Bagman.
+let signInTries = [];
+function guardNavigation(wc) {
+  wc.on("will-navigate", (e, url) => {
+    const u = new URL(url);
+    if (u.protocol === "file:" && url.includes("/ui/")) return;
+    if (appOrigin() && u.origin === appOrigin()) return;
+    e.preventDefault();
+    openOutside(url);
+  });
+  wc.on("did-navigate", (_e, url) => {
+    if (!services) return;
+    const u = new URL(url);
+    if (u.origin !== appOrigin() || u.pathname !== "/login" || u.searchParams.has("error")) return;
+    // The sign-in page means the session ran out: sign in again by itself, but not in a loop.
+    const now = Date.now();
+    signInTries = signInTries.filter((t) => now - t < 60000);
+    if (signInTries.length >= 3) return;
+    signInTries.push(now);
+    wc.loadURL(signInUrl(u.searchParams.get("next") ?? "/"));
+  });
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    if (disposition === "new-window" && /^https:\/\//i.test(url)) {
+      return { action: "allow", overrideBrowserWindowOptions: { width: 480, height: 720, autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } } };
+    }
+    if (appOrigin() && url.startsWith(appOrigin())) {
+      win.loadURL(url);
+      return { action: "deny" };
+    }
+    openOutside(url);
+    return { action: "deny" };
+  });
+  wc.on("did-create-window", (child) => guardPopup(child.webContents));
+}
+function guardPopup(wc) {
+  wc.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: "deny" };
+  });
+}
+
+// ---- starting and stopping
+async function start() {
+  if (!settings.mode) return; // the start page asks first
+  say("Starting…");
+  try {
+    services = await startServices({ dataDir, appDir, binDirs, settings, secrets, execPath: process.execPath, log, say });
+    log(`[desktop] running in ${services.mode} mode at ${services.siteUrl}`);
+    await runCarryOver(services.pool, dataDir, log); // one-time rules and loans from the old install, if the update left them
+    win.loadURL(signInUrl("/"));
+    if (process.env.BAGMAN_DESKTOP_SHOTS) smokeShots(process.env.BAGMAN_DESKTOP_SHOTS);
+    watchKeys();
+    scheduleTicks(60 * 1000);
+    buildTray();
+  } catch (e) {
+    log(`[desktop] start failed: ${e?.stack ?? e}`);
+    services = null;
+    say(`error:${e?.message ?? "Bagman couldn't start."}`);
+    if (!win.isVisible()) win.show();
+  }
+}
+
+async function stop() {
+  clearTimeout(tickTimer);
+  const s = services;
+  services = null;
+  await s?.stop().catch((e) => log(`[desktop] stop: ${e?.message}`));
+}
+
+// Keys saved on Bagman's setup page land in .env.local here; Bagman's server starts again to use them.
+let keyWatch = null;
+let keyTimer = null;
+function watchKeys() {
+  keyWatch?.close();
+  try {
+    keyWatch = watch(dataDir, (_ev, file) => {
+      if (file !== ".env.local") return;
+      clearTimeout(keyTimer);
+      keyTimer = setTimeout(async () => {
+        if (!services) return;
+        log("[desktop] keys changed, restarting Bagman's server");
+        const at = win?.webContents.getURL();
+        await services.restartApp().catch((e) => log(`[desktop] restart failed: ${e.message}`));
+        if (at && appOrigin() && at.startsWith(appOrigin())) win.loadURL(at);
+      }, 2500);
+    });
+  } catch {}
+}
+
+// ---- background work
+function scheduleTicks(firstIn) {
+  clearTimeout(tickTimer);
+  tickTimer = setTimeout(async () => {
+    await tick({ sync: true });
+    scheduleTicks(settings.syncHours * 3600 * 1000);
+  }, firstIn);
+}
+
+async function tick({ sync = true, manual = false } = {}) {
+  if (!services || tickRunning) return;
+  tickRunning = true;
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const r = await callTick({ siteUrl: services.siteUrl, key: services.desktopKey, tz, sync });
+    settings.lastTick = new Date().toISOString();
+    lastLeft = leftLine(r.left);
+    lastSyncNote = syncNote(r);
+    const { fresh, notified } = newReminders(r, settings.notified, r.today);
+    settings.notified = notified;
+    const msg = reminderText(fresh);
+    if (msg) notify(msg.title, msg.body, "/calendar");
+    if (manual) notify(sync ? "Banks synced" : "Up to date", [lastLeft, lastSyncNote].filter(Boolean).join(". ") || "Nothing new.");
+    else if (lastSyncNote) notify("A bank needs you", `${lastSyncNote}. Open Bagman to fix it.`, "/");
+    log(`[tick] synced ${r.synced?.added ?? 0} new, ${r.synced?.errors ?? 0} errors, ${fresh.length} reminders`);
+  } catch (e) {
+    log(`[tick] failed: ${e?.message}`);
+    if (manual) notify("Sync didn't finish", "Bagman will try again later. The log in the data folder says why.");
+  } finally {
+    tickRunning = false;
+  }
+  await backup().catch((e) => log(`[backup] failed: ${e?.message}`));
+  saveSettings(dataDir, settings);
+  buildTray();
+}
+
+async function backup({ force = false } = {}) {
+  if (!services?.pool) return null;
+  const path = await dailyBackup(services.pool, join(dataDir, "backups"), { force, receipts: join(dataDir, "receipts") });
+  if (path) {
+    settings.lastBackup = new Date().toISOString();
+    log(`[backup] wrote ${path}`);
+  }
+  return path;
+}
+
+// ---- updates from GitHub Releases (lib/updater.cjs): signed, checked, applied only when the person says so
+function updateRepo() {
+  try {
+    return require("./package.json").bagman?.updateRepo || "";
+  } catch {
+    return "";
+  }
+}
+
+function scheduleUpdates() {
+  clearTimeout(updateTimer);
+  if (!app.isPackaged || !updateRepo() || settings?.updates === false) return;
+  updateTimer = setTimeout(async () => {
+    await checkUpdates({});
+    scheduleUpdates();
+  }, settings.lastUpdateCheck && Date.now() - Date.parse(settings.lastUpdateCheck) < 12 * 3600e3 ? 12 * 3600e3 : 2 * 60e3);
+}
+
+async function checkUpdates({ manual = false }) {
+  if (updateChecking || updateReady) return;
+  updateChecking = true;
+  buildTray();
+  try {
+    const key = updater.loadKey(icon("update-key.pem"));
+    const r = await updater.check({ repo: updateRepo(), key, current: app.getVersion() });
+    settings.lastUpdateCheck = new Date().toISOString();
+    saveSettings(dataDir, settings);
+    if (r.off) {
+      log(`[update] not checking: ${r.off}`);
+      if (manual) notify("Can't check for updates", "This copy of Bagman isn't set up to update itself.");
+    } else if (r.none) {
+      if (manual) notify("Bagman is up to date", `You have version ${app.getVersion()}.`);
+    } else {
+      log(`[update] ${r.manifest.version} found, downloading`);
+      const zip = await updater.download(r.manifest, { repo: updateRepo(), dir: join(dataDir, "updates") });
+      updateReady = { manifest: r.manifest, zip };
+      log(`[update] ${r.manifest.version} downloaded and checked`);
+      notify(`Bagman ${r.manifest.version} is ready`, "Choose Restart to update in the tray menu. It takes about a minute, and your data stays as it is.");
+    }
+  } catch (e) {
+    log(`[update] check failed: ${e?.message}`);
+    if (manual) notify("Couldn't check for updates", "Bagman will try again later. The log says why.");
+  } finally {
+    updateChecking = false;
+    buildTray();
+  }
+}
+
+async function applyUpdate() {
+  if (!updateReady || process.platform !== "win32" || !app.isPackaged) return;
+  const { manifest, zip } = updateReady;
+  try {
+    await backup({ force: true });
+    saveSettings(dataDir, settings);
+  } catch (e) {
+    log(`[update] backup before updating failed: ${e?.message}`);
+    notify("Didn't update", "Bagman couldn't back up your data first, so it stayed as it is. The log says why.");
+    return;
+  }
+  const dir = join(dataDir, "updates");
+  const script = join(dir, `apply-${manifest.version}.ps1`);
+  writeFileSync(script, updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: manifest.version, pid: process.pid, logFile: join(logDir, "update.log") }), "utf8");
+  log(`[update] closing to update to ${manifest.version}`);
+  require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script], { cwd: dir, detached: true, stdio: "ignore", windowsHide: true }).unref();
+  await quit();
+}
+
+function notify(title, body, path) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: icon("icon.png"), silent: false });
+  n.on("click", () => {
+    showWindow();
+    if (path && services) win.loadURL(`${services.siteUrl}${path}`);
+  });
+  n.show();
+}
+
+// ---- tray
+function buildTray() {
+  if (!tray) {
+    tray = new Tray(nativeImage.createFromPath(icon("tray.png")));
+    tray.on("click", showWindow);
+  }
+  tray.setToolTip(["Bagman", lastLeft].filter(Boolean).join("\n"));
+  const loginOn = app.getLoginItemSettings().openAtLogin;
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open Bagman", click: showWindow },
+      ...(lastLeft ? [{ label: lastLeft, enabled: false }] : []),
+      ...(lastSyncNote ? [{ label: lastSyncNote, click: showWindow }] : []),
+      { type: "separator" },
+      { label: tickRunning ? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: () => tick({ sync: true, manual: true }) },
+      { label: "Back up now", enabled: !!services?.pool, click: backupNow },
+      { label: "Open backups folder", click: () => { mkdirSync(join(dataDir, "backups"), { recursive: true }); shell.openPath(join(dataDir, "backups")); } },
+      { type: "separator" },
+      { label: "Start Bagman when I sign in to Windows", type: "checkbox", checked: loginOn, click: (item) => setStartAtLogin(item.checked) },
+      {
+        label: "Sync every",
+        submenu: [2, 4, 8, 12].map((h) => ({ label: `${h} hours`, type: "radio", checked: settings?.syncHours === h, click: () => { settings.syncHours = h; saveSettings(dataDir, settings); scheduleTicks(h * 3600 * 1000); } })),
+      },
+      ...(updateReady ? [{ label: `Restart to update to ${updateReady.manifest.version}`, click: applyUpdate }] : []),
+      ...(updateRepo() ? [
+        { label: updateChecking ? "Checking for updates…" : "Check for updates", enabled: !updateChecking && !updateReady, click: () => checkUpdates({ manual: true }) },
+        { label: "Check for updates on its own", type: "checkbox", checked: settings?.updates !== false, click: (item) => { settings.updates = item.checked; saveSettings(dataDir, settings); scheduleUpdates(); } },
+      ] : []),
+      { label: "Open the log", click: () => shell.openPath(join(logDir, "bagman.log")) },
+      { type: "separator" },
+      { label: "Quit Bagman", click: quit },
+    ]),
+  );
+}
+
+// Keeps start-at-sign-in pointed at this copy of the app, wherever it was unpacked.
+function refreshLoginItem() {
+  try {
+    app.setLoginItemSettings({ openAtLogin: true, args: ["--hidden"] });
+  } catch (e) {
+    log(`[desktop] couldn't update start at sign-in: ${e.message}`);
+  }
+}
+
+function setStartAtLogin(on) {
+  app.setLoginItemSettings({ openAtLogin: on, args: on ? ["--hidden"] : [] });
+  settings.startAtLogin = on;
+  saveSettings(dataDir, settings);
+  buildTray();
+}
+
+async function backupNow() {
+  try {
+    const p = await backup({ force: true });
+    saveSettings(dataDir, settings);
+    notify("Backed up", p ? `Saved in your backups folder.` : "Nothing to back up yet.");
+  } catch (e) {
+    log(`[backup] failed: ${e?.message}`);
+    notify("Backup didn't finish", "The log in the data folder says why.");
+  }
+}
+
+// ---- the start page's buttons
+ipcMain.handle("desktop:info", () => ({ mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs) }));
+ipcMain.handle("desktop:start-fresh", async () => {
+  if (!findPostgrest(binDirs)) return { error: "This copy of Bagman doesn't include its own database server." };
+  settings.mode = "embedded";
+  saveSettings(dataDir, settings);
+  await start();
+  return {};
+});
+ipcMain.handle("desktop:retry", async () => {
+  await stop();
+  await start();
+  return {};
+});
+ipcMain.handle("desktop:open-log", () => shell.openPath(join(logDir, "bagman.log")));
+
+// Test runs only: screenshots of a few pages, then quit.
+async function smokeShots(dir) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await new Promise((r) => win.webContents.once("did-finish-load", r));
+  for (const path of ["/", "/calendar", "/debt", "/settings"]) {
+    await win.loadURL(`${services.siteUrl}${path}`);
+    await wait(2500);
+    const img = await win.webContents.capturePage();
+    writeFileSync(join(dir, `${path === "/" ? "home" : path.slice(1)}.png`), img.toPNG());
+    writeFileSync(join(dir, `${path === "/" ? "home" : path.slice(1)}.url`), win.webContents.getURL());
+  }
+  await tick({ sync: false, manual: false });
+  writeFileSync(join(dir, "tray.txt"), JSON.stringify({ lastLeft, lastSyncNote, lastTick: settings.lastTick, lastBackup: settings.lastBackup }));
+  quit();
+}
+
+// ---- app lifecycle
+async function quit() {
+  quitting = true;
+  clearTimeout(updateTimer);
+  keyWatch?.close();
+  tray?.destroy();
+  await stop();
+  app.exit(0);
+}
+
+app.on("second-instance", showWindow);
+app.on("window-all-closed", () => {}); // stays in the tray
+app.on("before-quit", (e) => {
+  if (!quitting) {
+    e.preventDefault();
+    quit();
+  }
+});
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  settings = loadSettings(dataDir);
+  try { renameEnvKeys(dataDir, log); } catch (e) { log(`[desktop] couldn't rename old setting names: ${e.code ?? e.message}`); }
+  secrets = loadSecrets(dataDir, crypt());
+  if (settings.startAtLogin && process.platform === "win32") refreshLoginItem();
+  guardWindowRequests();
+  createWindow();
+  buildTray();
+  // Back from sleep: catch up on a sync that was due.
+  powerMonitor.on("resume", () => {
+    const due = !settings?.lastTick || Date.now() - Date.parse(settings.lastTick) > settings.syncHours * 3600 * 1000;
+    if (due) scheduleTicks(30 * 1000);
+  });
+  // Bagman has one kind of database, its own, so the first start sets it up without asking.
+  if (!settings.mode && findPostgrest(binDirs)) {
+    settings.mode = "embedded";
+    saveSettings(dataDir, settings);
+  }
+  await start();
+  scheduleUpdates();
+});
