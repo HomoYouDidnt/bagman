@@ -23,6 +23,29 @@ function newer(a, b) {
   return false;
 }
 
+// How long to wait before the next automatic check. Counts from the last check, not from when Bagman started, so a
+// PC that restarts every few hours still checks twice a day. A first check comes a couple of minutes after start.
+const EVERY = 12 * 3600e3;
+const SOON = 2 * 60e3;
+function nextCheckDelay(lastCheck, now = Date.now()) {
+  const last = Date.parse(lastCheck ?? "");
+  if (!Number.isFinite(last) || last > now) return SOON;
+  return Math.max(SOON, EVERY - (now - last));
+}
+
+// Which page may ask about updates: Bagman's own pages (served from its local address) and its start pages. Any
+// other page, like a bank's sign-in window, gets nothing.
+function fromApp(url, origin) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return false;
+  }
+  if (u.protocol === "file:") return /\/ui\/[^/]+\.html$/.test(u.pathname);
+  return !!origin && u.origin === origin;
+}
+
 function loadKey(path) {
   if (!existsSync(path)) return null;
   const key = createPublicKey(readFileSync(path));
@@ -150,4 +173,4 @@ Start-Process -FilePath (Join-Path $app 'Bagman.exe')
 `;
 }
 
-module.exports = { MANIFEST, newer, loadKey, readManifest, check, download, applyScript, hashFile };
+module.exports = { MANIFEST, EVERY, SOON, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, hashFile };

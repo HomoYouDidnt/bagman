@@ -145,6 +145,16 @@ test("Bagman's pages open signed in, with the money on them", { skip: !ready }, 
   assert.match(home, /Safe to spend/, "and safe to spend a day");
 });
 
+test("Settings opens on Improve Bagman when the link asks for it (where Check for updates lives)", { skip: !ready }, async () => {
+  const r = await fetch(`${svc.siteUrl}/settings?group=improve`, { headers: { cookie: jar } });
+  assert.equal(r.status, 200);
+  const body = await r.text();
+  assert.match(body, /Updates, and how to change Bagman yourself/, "the Improve Bagman page is the one open");
+  assert.match(body, /Change anything/);
+  const plain = await (await fetch(`${svc.siteUrl}/settings?group=nonsense`, { headers: { cookie: jar } })).text();
+  assert.match(plain, /Your account, country and money profile/, "an unknown group falls back to Profile");
+});
+
 test("background sync runs against the real stack", { skip: !ready }, async () => {
   const r = await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey } });
   assert.equal(r.status, 200, await r.clone().text());

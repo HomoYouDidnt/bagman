@@ -4,6 +4,7 @@ import { Wrench, Bot, Check, CircleAlert, X, Database, Landmark, Link2, Palette,
 import Link from "next/link";
 import { ClearMyData, ClearTestData, RemoveTest } from "@/components/ClearTestData";
 import { GmailReader } from "@/components/GmailReader";
+import { UpdatesCard } from "@/components/DesktopUpdates";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { modelOptions, saveChoice } from "@/components/Assistant";
@@ -33,7 +34,7 @@ const NAV: { id: Group; label: string; icon: LucideIcon; what: string }[] = [
   { id: "referrals", label: "Referral links", icon: Link2, what: "Your own links for the Cards page." },
   { id: "appearance", label: "Appearance", icon: Palette, what: "How Bagman looks on this device." },
   { id: "advanced", label: "Advanced", icon: SlidersHorizontal, what: "Local model, Claude Code and testing shortcuts." },
-  { id: "improve", label: "Improve Bagman", icon: Wrench, what: "Bagman is yours to change. Your AI app can do the coding." },
+  { id: "improve", label: "Improve Bagman", icon: Wrench, what: "Updates, and how to change Bagman yourself. Your AI app can do the coding." },
 ];
 
 // Which settings page each /setup section belongs on. Sections added later land by what they're about.
@@ -43,8 +44,8 @@ const groupOf = (s: Section): Group => PLACE[s.id] ?? (/bank/i.test(`${s.title} 
 const SERVER: Group[] = ["banks", "database", "referrals", "advanced"];
 const attention = (s: Section) => s.status === "error" || (s.status === "todo" && s.kind !== "more");
 
-export function Settings({ signedIn, local, folder, repo, email, profile, mode, testItems, message, aiMode }: { signedIn: boolean; local: boolean; folder: string; repo: string | null; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode }) {
-  const [group, setGroup] = useState<Group>("profile");
+export function Settings({ signedIn, local, folder, repo, email, profile, mode, testItems, message, aiMode, initialGroup }: { signedIn: boolean; local: boolean; folder: string; repo: string | null; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
+  const [group, setGroup] = useState<Group>(NAV.some((n) => n.id === initialGroup) ? (initialGroup as Group) : "profile");
   const [data, setData] = useState<SetupStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -125,6 +126,7 @@ export function Settings({ signedIn, local, folder, repo, email, profile, mode, 
             <ThemeToggle />
           </Card>
         )}
+        {group === "improve" && <UpdatesCard />}
         {group === "improve" && <ImproveCard folder={folder} repo={repo} />}
         {group === "database" && (
           <Card title="Clear my data" what="Disconnects every bank and deletes your accounts, transactions, bills, budgets, rules, plans and chats. Your sign-in, profile answers and AI connection stay. Only your own data is touched.">

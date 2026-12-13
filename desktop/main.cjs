@@ -43,6 +43,7 @@ let tickRunning = false;
 let updateReady = null; // { manifest, zip } once a signed update is downloaded and checked
 let updateChecking = false;
 let updateTimer = null;
+let updateError = null; // why the last check failed, for the Improve Bagman page
 
 // ---- log: one file in the data folder, kept under 5 MB. Keys and tokens are never written to it.
 function log(line) {
@@ -292,7 +293,7 @@ function scheduleUpdates() {
   updateTimer = setTimeout(async () => {
     await checkUpdates({});
     scheduleUpdates();
-  }, settings.lastUpdateCheck && Date.now() - Date.parse(settings.lastUpdateCheck) < 12 * 3600e3 ? 12 * 3600e3 : 2 * 60e3);
+  }, updater.nextCheckDelay(settings.lastUpdateCheck));
 }
 
 async function checkUpdates({ manual = false }) {
@@ -304,6 +305,7 @@ async function checkUpdates({ manual = false }) {
     const r = await updater.check({ repo: updateRepo(), key, current: app.getVersion() });
     settings.lastUpdateCheck = new Date().toISOString();
     saveSettings(dataDir, settings);
+    updateError = null;
     if (r.off) {
       log(`[update] not checking: ${r.off}`);
       if (manual) notify("Can't check for updates", "This copy of Bagman isn't set up to update itself.");
@@ -314,15 +316,30 @@ async function checkUpdates({ manual = false }) {
       const zip = await updater.download(r.manifest, { repo: updateRepo(), dir: join(dataDir, "updates") });
       updateReady = { manifest: r.manifest, zip };
       log(`[update] ${r.manifest.version} downloaded and checked`);
+      if (win && !win.isDestroyed()) win.webContents.send("desktop:update", updateStatus());
       notify(`Bagman ${r.manifest.version} is ready`, "Choose Restart to update in the tray menu. It takes about a minute, and your data stays as it is.");
     }
   } catch (e) {
     log(`[update] check failed: ${e?.message}`);
+    updateError = "Couldn't reach GitHub or the release didn't check out. Bagman will try again later.";
     if (manual) notify("Couldn't check for updates", "Bagman will try again later. The log says why.");
   } finally {
     updateChecking = false;
     buildTray();
   }
+}
+
+// What the Improve Bagman page shows about updates.
+function updateStatus() {
+  return {
+    version: app.getVersion(),
+    can: app.isPackaged && !!updateRepo(),
+    auto: settings?.updates !== false,
+    checking: updateChecking,
+    ready: updateReady?.manifest.version ?? null,
+    lastCheck: settings?.lastUpdateCheck ?? null,
+    error: updateError,
+  };
 }
 
 async function applyUpdate() {
@@ -423,21 +440,37 @@ async function backupNow() {
   }
 }
 
-// ---- the start page's buttons
-ipcMain.handle("desktop:info", () => ({ mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs) }));
-ipcMain.handle("desktop:start-fresh", async () => {
+// ---- the start page's buttons. Only the start pages (ui/*.html) may use them.
+const fromStartPage = (e) => updater.fromApp(e.senderFrame?.url, null);
+ipcMain.handle("desktop:info", (e) => (fromStartPage(e) ? { mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs) } : null));
+ipcMain.handle("desktop:start-fresh", async (e) => {
+  if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
   if (!findPostgrest(binDirs)) return { error: "This copy of Bagman doesn't include its own database server." };
   settings.mode = "embedded";
   saveSettings(dataDir, settings);
   await start();
   return {};
 });
-ipcMain.handle("desktop:retry", async () => {
+ipcMain.handle("desktop:retry", async (e) => {
+  if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
   await stop();
   await start();
   return {};
 });
-ipcMain.handle("desktop:open-log", () => shell.openPath(join(logDir, "bagman.log")));
+ipcMain.handle("desktop:open-log", (e) => (fromStartPage(e) ? shell.openPath(join(logDir, "bagman.log")) : null));
+
+// ---- updates, for the Improve Bagman page and the "ready to update" banner. Only Bagman's own pages may ask.
+const fromBagman = (e) => updater.fromApp(e.senderFrame?.url, appOrigin());
+ipcMain.handle("desktop:update-status", (e) => (fromBagman(e) ? updateStatus() : null));
+ipcMain.handle("desktop:update-check", async (e) => {
+  if (!fromBagman(e)) return null;
+  if (updateStatus().can) await checkUpdates({});
+  return updateStatus();
+});
+ipcMain.handle("desktop:update-restart", async (e) => {
+  if (fromBagman(e)) await applyUpdate();
+  return updateStatus();
+});
 
 // Test runs only: screenshots of a few pages, then quit.
 async function smokeShots(dir) {

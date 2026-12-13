@@ -5,6 +5,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AssistantProvider } from "@/components/Assistant";
 import { LinkAlert } from "@/components/LinkAlert";
+import { UpdateBanner } from "@/components/DesktopUpdates";
 import { Logo } from "@/components/Logo";
 import { MoneyProvider } from "@/components/Money";
 import { Nav, PageTitle, SectionTabs, ThemeToggle, TimeZoneCookie } from "@/components/Nav";
@@ -58,7 +59,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       </aside>
       <div className="flex-1 min-w-0 md:py-3 md:pr-3">
         <header className="px-4 md:px-6 py-4 md:pt-2"><PageTitle today={today} /></header>
-        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs cards={cards} /><LinkAlert issues={linkIssues} />{children}</main>
+        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs cards={cards} /><LinkAlert issues={linkIssues} /><UpdateBanner />{children}</main>
       </div>
     </AssistantProvider>
     </MoneyProvider>

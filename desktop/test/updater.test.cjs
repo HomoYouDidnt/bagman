@@ -184,3 +184,39 @@ test("the release script signs a zip the app accepts, and keeps the private key 
   assert.match(why(pem.slice(0, 60)), /cut off/);
   assert.doesNotMatch(why(pem.slice(0, 60)), new RegExp(pem.split("\n")[1].slice(0, 20).replace(/[+/]/g, "\\$&")));
 });
+
+test("the next automatic check counts from the last check, not from when Bagman started", () => {
+  const now = Date.parse("2026-12-13T23:20:00Z");
+  assert.equal(u.nextCheckDelay(null, now), u.SOON);
+  assert.equal(u.nextCheckDelay("not a date", now), u.SOON);
+  assert.equal(u.nextCheckDelay("2026-12-14T01:00:00Z", now), u.SOON); // a clock set back
+  assert.equal(u.nextCheckDelay("2026-12-13T22:20:00Z", now), 11 * 3600e3);
+  assert.equal(u.nextCheckDelay("2026-12-13T11:19:00Z", now), u.SOON); // overdue: soon, not another 12 hours
+  // Restarting an hour after a check used to push the next one 12 hours out from the restart.
+  assert.ok(u.nextCheckDelay("2026-12-13T22:20:00Z", now) < u.EVERY);
+});
+
+test("only Bagman's own pages and start pages may ask about updates", () => {
+  const origin = "http://127.0.0.1:54400";
+  assert.equal(u.fromApp(`${origin}/settings?group=improve`, origin), true);
+  assert.equal(u.fromApp("file:///C:/Users/x/Bagman/resources/app/ui/start.html", null), true);
+  assert.equal(u.fromApp("http://127.0.0.1:54401/settings", origin), false);
+  assert.equal(u.fromApp("https://cdn.example.com/link.html", origin), false);
+  assert.equal(u.fromApp("file:///C:/Users/x/Downloads/evil.html", origin), false);
+  assert.equal(u.fromApp(`${origin}/settings`, null), false); // before the app is up, nothing but start pages
+  assert.equal(u.fromApp(undefined, origin), false);
+});
+
+test("every channel the window's bridge uses has a handler, and update channels check who asks", () => {
+  const { readFileSync } = require("node:fs");
+  const preload = readFileSync(join(__dirname, "..", "ui", "preload.cjs"), "utf8");
+  const main = readFileSync(join(__dirname, "..", "main.cjs"), "utf8");
+  const used = [...preload.matchAll(/invoke\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(used.includes("desktop:update-check"), "the page can ask for an update check");
+  for (const ch of used) {
+    const at = main.indexOf(`ipcMain.handle("${ch}"`);
+    assert.ok(at >= 0, `${ch} has a handler`);
+    const body = main.slice(at, at + 400);
+    assert.match(body, /fromBagman\(e\)|fromStartPage\(e\)/, `${ch} checks the sender`);
+  }
+});
