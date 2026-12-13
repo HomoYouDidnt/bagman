@@ -47,6 +47,11 @@ jobs:
           fi
           test -s desktop/build/update-key.pem || { echo "desktop/build/update-key.pem is missing"; exit 1; }
 
+      - name: The signing key matches the app's public key
+        env:
+          BAGMAN_UPDATE_KEY: ${{ secrets.BAGMAN_UPDATE_KEY }}
+        run: cd desktop && node scripts/release.mjs check --env
+
       - name: Install
         run: |
           npm ci --no-audit --no-fund

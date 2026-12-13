@@ -164,6 +164,12 @@ test("the release script signs a zip the app accepts, and keeps the private key 
     fs.rmSync(join(work, "dist", "release"), { recursive: true });
     execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: mangled } });
   }
+  // the early check: right key passes, the public key or another private key fails
+  const check = (v) => execFileSync(process.execPath, ["scripts/release.mjs", "check", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: v } }).toString();
+  assert.match(check(pem), /matches/);
+  const pubText = readFileSync(join(work, "build", "update-key.pem"), "utf8");
+  assert.throws(() => check(pubText.split("\n")[1]), /holds the public key/);
+  assert.throws(() => check(other.export({ type: "pkcs8", format: "pem" })), /not the one that matches/);
   // and a wrong paste says what's wrong without printing the secret
   const why = (v) => {
     try {

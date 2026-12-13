@@ -73,7 +73,20 @@ if (cmd === "keygen") {
   writeFileSync(join(out, "bagman-update.json"), manifest);
   writeFileSync(join(out, "bagman-update.json.sig"), sig.toString("base64") + "\n");
   console.log(`Signed ${file} (${version}). Upload everything in ${out} to a release tagged v${version}.`);
+} else if (cmd === "check" && arg === "--env") {
+  // Before a long build: does the secret hold the private key that matches the app's public key?
+  if (!process.env.BAGMAN_UPDATE_KEY) throw new Error("BAGMAN_UPDATE_KEY is empty.");
+  const pub = existsSync(pubPath) ? createPublicKey(readFileSync(pubPath)) : null;
+  if (!pub) throw new Error("No build/update-key.pem.");
+  const raw = process.env.BAGMAN_UPDATE_KEY;
+  const pubBody = readFileSync(pubPath, "utf8").replace(/-----[A-Z ]+-----|\s/g, "");
+  if (raw.replace(/-----[A-Z ]+-----|\s/g, "") === pubBody) throw new Error("BAGMAN_UPDATE_KEY holds the public key, not the private key.");
+  const key = createPrivateKey(keyFromEnv(raw));
+  const probe = Buffer.from("bagman");
+  if (key.asymmetricKeyType !== "ed25519" || !verify(null, probe, pub, sign(null, probe, key)))
+    throw new Error("BAGMAN_UPDATE_KEY is a private key, but not the one that matches build/update-key.pem.");
+  console.log("The signing key matches the app's public key.");
 } else {
-  console.log("Use: node scripts/release.mjs keygen <folder> | sign <private key file>");
+  console.log("Use: node scripts/release.mjs keygen <folder> | sign <private key file> | sign --env | check --env");
   process.exitCode = 1;
 }
