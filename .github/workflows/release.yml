@@ -1,0 +1,69 @@
+# Builds Bagman for Windows and publishes a signed release when a v<version> tag is pushed.
+#
+# The signing key lives only in the repository secret BAGMAN_UPDATE_KEY (the private key's PEM text). It's handed to
+# the one step that signs, never written to a file, and the app checks every release against the public key in
+# desktop/build/update-key.pem. No other secret is used.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # to create the release; nothing else
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The tag matches the app's version
+        run: |
+          v=$(node -p "require('./desktop/package.json').version")
+          test "${GITHUB_REF_NAME}" = "v$v" || { echo "Tag ${GITHUB_REF_NAME} isn't v$v from desktop/package.json"; exit 1; }
+          test -s desktop/build/update-key.pem || { echo "desktop/build/update-key.pem is missing"; exit 1; }
+
+      - name: Install
+        run: |
+          npm ci --no-audit --no-fund
+          cd desktop && npm ci --no-audit --no-fund --os=win32 --cpu=x64
+          test -d node_modules/@embedded-postgres/windows-x64 || { echo "Windows Postgres didn't install"; exit 1; }
+
+      - name: PostgREST for Windows (official release, hash checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pgrst.zip" https://github.com/PostgREST/postgrest/releases/download/v14.18/postgrest-v14.18-windows-x86-64.zip
+          echo "f24ca175b34d1ec0f3fc6d4c778f279f70577f6b3784b19aaa321e22bc3959b9  $RUNNER_TEMP/pgrst.zip" | sha256sum -c -
+          unzip -o -j "$RUNNER_TEMP/pgrst.zip" postgrest.exe -d desktop/vendor/postgrest
+
+      - name: Tests
+        run: |
+          for f in $(find src -name "*.test.ts"); do node --no-warnings "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }; done
+          cd desktop && node --test test/updater.test.cjs test/config.test.cjs test/outbound.test.cjs
+
+      - name: Build
+        run: cd desktop && npm run dist
+
+      - name: Sign
+        env:
+          BAGMAN_UPDATE_KEY: ${{ secrets.BAGMAN_UPDATE_KEY }}
+        run: cd desktop && node scripts/release.mjs sign --env
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" desktop/dist/release/* \
+            --repo "$GITHUB_REPOSITORY" --title "Bagman ${GITHUB_REF_NAME#v}" \
+            --notes "Unzip anywhere and open Bagman.exe. Bagman already installed updates itself from the tray."

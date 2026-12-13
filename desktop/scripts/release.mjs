@@ -6,9 +6,10 @@
 //       download the next version by hand.
 //
 //   node scripts/release.mjs sign <private key file>
+//   node scripts/release.mjs sign --env        (the key's PEM text in BAGMAN_UPDATE_KEY, as the release workflow does)
 //       After `npm run dist`: writes dist/release/ with the zip, bagman-update.json and bagman-update.json.sig for
 //       this version, then checks the signature against build/update-key.pem. Upload those three files to a GitHub
-//       release tagged v<version>.
+//       release tagged v<version>. The workflow in .github/workflows/release.yml does all of this on a v* tag.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -33,8 +34,10 @@ if (cmd === "keygen") {
   writeFileSync(pubPath, publicKey.export({ type: "spki", format: "pem" }));
   console.log(`Private key: ${priv} (keep it safe, never commit it)\nPublic key: ${pubPath} (commit this one)`);
 } else if (cmd === "sign") {
-  if (!arg) throw new Error("Say which private key: node scripts/release.mjs sign <private key file>");
-  if (inside(arg)) throw new Error("The private key shouldn't be inside the repo.");
+  if (!arg) throw new Error("Say which private key: node scripts/release.mjs sign <private key file> | --env");
+  const fromEnv = arg === "--env";
+  if (fromEnv && !process.env.BAGMAN_UPDATE_KEY) throw new Error("BAGMAN_UPDATE_KEY is empty.");
+  if (!fromEnv && inside(arg)) throw new Error("The private key shouldn't be inside the repo.");
   const version = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version;
   const file = `Bagman-${version}-win.zip`;
   const zip = join(desktop, "dist", file);
@@ -44,7 +47,7 @@ if (cmd === "keygen") {
     createReadStream(zip).on("data", (c) => h.update(c)).on("error", rej).on("end", () => res(h.digest("hex")));
   });
   const manifest = Buffer.from(JSON.stringify({ app: "bagman-desktop", version, file, size: statSync(zip).size, sha256 }, null, 2) + "\n");
-  const key = createPrivateKey(readFileSync(arg));
+  const key = createPrivateKey(fromEnv ? process.env.BAGMAN_UPDATE_KEY.replace(/\\n/g, "\n") : readFileSync(arg));
   const sig = sign(null, manifest, key);
   if (!existsSync(pubPath) || !verify(null, manifest, createPublicKey(readFileSync(pubPath)), sig))
     throw new Error("This key doesn't match build/update-key.pem, so the app would turn the release down.");

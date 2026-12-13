@@ -35,21 +35,9 @@ Every release is signed. The app holds only the public key (`desktop/build/updat
 
 ### Making a release
 
-Once, on your own computer:
+Releases are built and signed by GitHub (`.github/workflows/release.yml`). Raise `version` in `desktop/package.json`, commit, and push a tag `v<version>`: the workflow runs the tests, builds the Windows zip, signs it and publishes the release with its three files.
 
-```bash
-cd desktop && node scripts/release.mjs keygen <a folder outside this repo>
-```
-
-That writes the private key to that folder (keep it safe and never commit it; without it, people have to download the next version by hand) and the public key to `desktop/build/update-key.pem`, which you commit.
-
-For each release: raise `version` in `desktop/package.json`, then
-
-```bash
-cd desktop && npm run dist && node scripts/release.mjs sign <path to the private key>
-```
-
-and upload the three files in `desktop/dist/release` (the zip, `bagman-update.json` and `bagman-update.json.sig`) to a new GitHub release tagged `v<version>`. The repo has to be public for the app to read its releases without a token.
+The private signing key lives only in the repository secret `BAGMAN_UPDATE_KEY`; the matching public key is `desktop/build/update-key.pem`. To make a key pair without writing the private key to a file, see `node scripts/release.mjs` (`keygen` writes it to a folder you choose, for signing by hand with `sign <file>`). Without the private key, people have to download the next version by hand. The repo has to be public for the app to read its releases without a token.
 
 ## Changing it
 

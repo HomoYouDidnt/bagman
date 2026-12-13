@@ -152,4 +152,10 @@ test("the release script signs a zip the app accepts, and keeps the private key 
   assert.equal(out.manifest.sha256, sha);
   assert.equal(existsSync(join(work, "dist", "release", "Bagman-0.3.0-win.zip")), true);
   assert.throws(() => execFileSync(process.execPath, ["scripts/release.mjs", "keygen", keyDir], { cwd: work, stdio: "pipe" }), "an existing key isn't overwritten");
+  // the release workflow hands the key over in an environment variable, never as a file
+  fs.rmSync(join(work, "dist", "release"), { recursive: true });
+  execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: readFileSync(join(keyDir, "bagman-update-key.private.pem"), "utf8") } });
+  const again = u.readManifest(readFileSync(join(work, "dist", "release", "bagman-update.json")), readFileSync(join(work, "dist", "release", "bagman-update.json.sig"), "utf8"), key);
+  assert.equal(again.error, undefined);
+  assert.throws(() => execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: "" } }), "an empty key is refused");
 });
