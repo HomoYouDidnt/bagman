@@ -1,4 +1,6 @@
-# Builds Bagman for Windows and publishes a signed release when a v<version> tag is pushed.
+# Builds Bagman for Windows and publishes a signed release, either when a v<version> tag is pushed or when someone
+# with write access presses "Run workflow" on the Actions page (that run makes the v<version> tag itself, from the
+# version in desktop/package.json).
 #
 # The signing key lives only in the repository secret BAGMAN_UPDATE_KEY (the private key's PEM text). It's handed to
 # the one step that signs, never written to a file, and the app checks every release against the public key in
@@ -8,6 +10,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write # to create the release; nothing else
@@ -30,9 +33,18 @@ jobs:
           node-version: 22
 
       - name: The tag matches the app's version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           v=$(node -p "require('./desktop/package.json').version")
-          test "${GITHUB_REF_NAME}" = "v$v" || { echo "Tag ${GITHUB_REF_NAME} isn't v$v from desktop/package.json"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            test "$GITHUB_REF_NAME" = "main" || { echo "Run it from main"; exit 1; }
+            if gh release view "v$v" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "v$v is already released: raise the version first"; exit 1; fi
+            echo "TAG=v$v" >> "$GITHUB_ENV"
+          else
+            test "$GITHUB_REF_NAME" = "v$v" || { echo "Tag $GITHUB_REF_NAME isn't v$v from desktop/package.json"; exit 1; }
+            echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          fi
           test -s desktop/build/update-key.pem || { echo "desktop/build/update-key.pem is missing"; exit 1; }
 
       - name: Install
@@ -64,6 +76,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" desktop/dist/release/* \
-            --repo "$GITHUB_REPOSITORY" --title "Bagman ${GITHUB_REF_NAME#v}" \
+          gh release create "$TAG" desktop/dist/release/* --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --title "Bagman ${TAG#v}" \
             --notes "Unzip anywhere and open Bagman.exe. Bagman already installed updates itself from the tray."
