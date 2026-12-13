@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, NotebookPen, Receipt, Trash2, Wand2, X } from "lucide-react";
+import { Ban, NotebookPen, Receipt, Split, Trash2, Wand2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { CategoryIcon } from "@/components/Icons";
 import { Merchant } from "@/components/Merchant";
 import { Modal } from "@/components/Modal";
 import { categoryOptions, emptyRule, RuleDialog, type Draft } from "@/components/RuleForm";
+import { SplitDialog } from "@/components/SplitDialog";
 import { TagButton, TagChip, TagEditor } from "@/components/Tags";
 import { toast } from "@/components/Toast";
 import type { Category, Txn } from "@/lib/data";
@@ -27,6 +28,8 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
   const [sheet, setSheet] = useState(false);
   const [rule, setRule] = useState<Draft | null>(null);
   const [tags, setTags] = useState(t.tags ?? []);
+  const [splitting, setSplitting] = useState(false);
+  const parts = t.splits ?? [];
   const actions = useRef<HTMLTableCellElement>(null);
   const name = displayName(t);
   // A partner's shared row is read-only here: RLS lets you see it, not change it.
@@ -113,6 +116,11 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
             <div className="truncate max-w-28 @md:max-w-48 @2xl:max-w-72">{name}</div>
             {to && <div className="text-xs text-muted">To {to}</div>}
             {(t.pending || t.manual) && <div className="text-xs text-muted">{t.pending ? "Pending" : mine ? "Added by you" : `Added by ${t.account?.owner_label}`}</div>}
+            {!!parts.length && (
+              <button type="button" onClick={() => mine && setSplitting(true)} className="block text-left text-xs text-muted hover:text-ink truncate max-w-28 @md:max-w-48 @2xl:max-w-72">
+                Split: {parts.map((p) => `${label(p.category_id ?? "")} ${signed(Math.sign(t.amount || 1) * p.amount, t.currency)}`).join(", ")}
+              </button>
+            )}
             {!!tags.length && <div className="flex flex-wrap gap-1 mt-1">{tags.map((g) => <TagChip key={g} tag={g} />)}</div>}
             {!mine && t.note && <div className="mt-1 text-xs text-muted">{t.note}</div>}
             {mine && noteOpen && (
@@ -138,6 +146,7 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
           searchable
           footer={ruleLink}
         /> : <span className="inline-flex items-center gap-2.5"><CategoryIcon icon={cat?.icon} color={cat?.color} size={30} />{label(catId)}</span>}
+        {splitting && <SplitDialog t={t} cats={cats} ownCategory={catId} onClose={() => setSplitting(false)} onDone={(msg) => { setSplitting(false); toast(msg); router.refresh(); }} />}
         {rule && <RuleDialog initial={rule} cats={cats} allTags={allTags} onClose={() => setRule(null)} onDone={(msg) => { setRule(null); toast(msg); router.refresh(); }} />}
       </td>
       <td ref={actions} className="px-2 py-3 hidden @2xl:table-cell">
@@ -149,6 +158,7 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
             aria-label={t.receipts?.length ? `See the receipt for ${name}` : `Add a receipt for ${name}`}
             className={`p-2.5 rounded-lg hover:bg-[var(--hover)] hover:text-ink ${t.receipts?.length ? "text-ink" : ""}`}
           ><Receipt size={17} /></Link>
+          <button title={parts.length ? "Change the split" : "Split across categories"} aria-label={parts.length ? `Change how ${name} is split` : `Split ${name} across categories`} onClick={() => setSplitting(true)} className={`p-2.5 rounded-lg hover:bg-[var(--hover)] hover:text-ink ${parts.length ? "text-ink" : ""}`}><Split size={17} /></button>
           <button title="Add a note" aria-label={`Add a note to ${name}`} onClick={() => setNoteOpen(true)} className={`p-2.5 rounded-lg hover:bg-[var(--hover)] hover:text-ink ${t.note ? "text-ink" : ""}`}><NotebookPen size={17} /></button>
           <button
             title={ignored ? "Count in totals again" : "Hide from totals"}
@@ -204,6 +214,7 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
             <Link href={t.receipts?.length ? `/receipts#${t.receipts[0].id}` : `/receipts?txn=${t.id}`} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5">
               <Receipt size={16} /> {t.receipts?.length ? "See its receipt" : "Add a receipt"}
             </Link>
+            <button onClick={() => { setSheet(false); setSplitting(true); }} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5"><Split size={16} /> {parts.length ? "Change the split" : "Split across categories"}</button>
             <button onClick={toggleIgnore} className="btn w-full !py-2.5">{ignored ? "Count in totals again" : "Hide from totals"}</button>
             {t.manual && <button onClick={remove} className="btn w-full !py-2.5 text-bad">Delete transaction</button>}
           </>

@@ -1,6 +1,6 @@
 // node src/lib/rules.test.ts
 import assert from "node:assert/strict";
-import { applyRules, validRules, conditions, describeMatch, inDays, matches, mergeTags, type Rule } from "./rules.ts";
+import { applyRules, learnRules, validRules, conditions, describeMatch, inDays, matches, mergeTags, type Rule } from "./rules.ts";
 
 const r = (x: Partial<Rule>): Rule => ({ id: "r", match: "uber", amount_min: null, amount_max: null, category_id: null, rename: null, ignore: null, add_tags: null, ...x });
 const uber = { name: "UBER *TRIP 8812", merchant_name: "Uber", amount: 23.5 };
@@ -62,6 +62,31 @@ assert.ok(inDays(7, 7, null) && !inDays(8, 7, null), "one side is that day only"
     { match: "uber", direction: null, category_id: "o", category: "Transfers out" },
   ]);
   assert.deepEqual(validRules("nope", cats), []);
+}
+
+// Learning from corrections: two hand-filed charges from one merchant into one category make an offer.
+{
+  let n = 0;
+  const t = (merchant_name: string | null, name: string, category_id: string | null, checked_at: string | null, amount = 20) => ({ id: `t${++n}`, merchant_name, name, amount, category_id, checked_at });
+  const rows = [
+    t("Sample Grocer", "SAMPLE GROCER #0412", "groceries", "2026-11-02T10:00:00Z"),
+    t("Sample Grocer", "SAMPLE GROCER #0977", "groceries", "2026-11-09T10:00:00Z"),
+    t("Sample Grocer", "SAMPLE GROCER #0131", "shopping", null), // not picked by hand yet: moves with the rule
+    t("Demo Cafe", "DEMO CAFE", "dining", "2026-11-10T10:00:00Z"), // once only
+    t("Two Way Store", "TWO WAY", "home", "2026-11-03T10:00:00Z"),
+    t("Two Way Store", "TWO WAY", "gifts", "2026-11-04T10:00:00Z"), // filed two ways: no single rule
+    t(null, "ACME PARKING 55512 LOT", "travel", "2026-11-05T10:00:00Z"),
+    t(null, "ACME PARKING 55513 LOT", "travel", "2026-11-06T10:00:00Z"),
+    t("Ruled Shop", "RULED SHOP", "home", "2026-11-07T10:00:00Z"),
+    t("Ruled Shop", "RULED SHOP", "home", "2026-11-08T10:00:00Z"),
+  ];
+  const learned = learnRules(rows, [r({ match: "ruled", category_id: "home" })]);
+  assert.deepEqual(learned, [
+    { match: "Sample Grocer", direction: "out", category_id: "groceries", times: 2, others: 1 },
+    { match: "ACME PARKING", direction: "out", category_id: "travel", times: 2, others: 0 },
+  ]);
+  assert.deepEqual(learnRules(rows, [], 1).map((l) => l.match), ["Sample Grocer"], "newest correction first");
+  assert.equal(learnRules([...rows, t("Sample Grocer", "SAMPLE GROCER REFUND", "groceries", "2026-11-11T10:00:00Z", -5)], []).find((l) => l.match === "Sample Grocer")?.direction, null, "money both ways: no direction");
 }
 
 console.log("rules ok");

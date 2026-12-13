@@ -4,7 +4,7 @@ import { z } from "zod";
 import { profileFields } from "@/lib/advice";
 import { countryOf } from "@/lib/countries";
 import { bandLabel, creditOf, monthText } from "@/lib/credit";
-import { allRows, displayName, isIncome, isSpend, TXN_SELECT, type Txn } from "@/lib/data";
+import { allRows, displayName, expandSplits, isIncome, isSpend, TXN_SELECT, type Txn } from "@/lib/data";
 import { cashTools } from "@/lib/llm/tools/cash";
 import { cardTools } from "@/lib/llm/tools/cards";
 import { investmentTools } from "@/lib/llm/tools/investments";
@@ -129,7 +129,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
       description: "Total spending by category, income, and top merchants between two dates (inclusive). Excludes ignored transactions and transfers.",
       schema: z.object({ from: z.string().describe("YYYY-MM-DD"), to: z.string().describe("YYYY-MM-DD") }),
       run: async ({ from, to }) => {
-        const txns = await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", from).lte("date", to).order("id").range(a, b));
+        const txns = expandSplits(await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", from).lte("date", to).order("id").range(a, b)));
         const spend = txns.filter(isSpend);
         const byCat: Record<string, number> = {};
         const byMerchant: Record<string, number> = {};

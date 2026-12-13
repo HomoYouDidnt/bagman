@@ -52,6 +52,8 @@ async function syncPlaid(item: PlaidItem) {
 
   // An investments-only item (a brokerage or HSA) has no transactions product to sync.
   const { data: info } = await plaid.itemGet({ access_token: item.access_token });
+  // When the bank's permission to share ends (some OAuth banks give one), for the heads-up a week ahead (link-health.ts).
+  await db.from("plaid_items").update({ consent_expires_at: info.item.consent_expiration_time ?? null }).eq("id", item.id);
   const products = new Set<string>([...(info.item.products ?? []), ...(info.item.billed_products ?? [])]);
   if (products.has("investments")) {
     await syncHoldings(item, accountId);

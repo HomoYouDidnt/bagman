@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { allRows, displayName, isIncome, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
+import { allRows, displayName, expandSplits, isIncome, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
 import { namesFor } from "@/lib/llm/gate";
 import { fullTools, profileText, type Tool } from "@/lib/llm/shared";
 import { plannedTools } from "@/lib/llm/tools/planned";
@@ -35,7 +35,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       schema: z.object({ from: z.string().describe("YYYY-MM or YYYY-MM-DD; widened to the whole month"), to: z.string().describe("YYYY-MM or YYYY-MM-DD; widened to the whole month") }),
       run: async ({ from, to }) => {
         const txns = await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", monthStart(from)).lte("date", monthEnd(to)).order("id").range(a, b));
-        return JSON.stringify(spendSummary(txns.map(toRow), await names()));
+        return JSON.stringify(spendSummary(expandSplits(txns).map(toRow), await names()));
       },
     }),
     tool({
@@ -60,7 +60,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
           if (to) q = q.lte("date", monthEnd(to));
           return q.order("id").range(a, b);
         });
-        return JSON.stringify(searchSummary(rows.filter((t) => !t.ignored).map(toRow), n));
+        return JSON.stringify(searchSummary(expandSplits(rows).filter((t) => !t.ignored).map(toRow), n));
       },
     }),
     tool({

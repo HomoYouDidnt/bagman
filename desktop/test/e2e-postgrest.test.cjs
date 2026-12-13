@@ -361,3 +361,60 @@ test("repeat payments found by a sync wait on the calendar until the person adds
   assert.deepEqual(await (await review({ add: false, items: [{ kind: "stream", id: id.id }] })).json(), { ok: true, done: 0 });
   await q("delete from public.recurring where id = $1", [id.id]);
 });
+
+test("splits, learned rules and bank-link alerts work through PostgREST and the pages", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = new Date().toISOString().slice(0, 10);
+  const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0].id;
+  const [shop, food] = [await cat("GENERAL_MERCHANDISE"), await cat("FOOD_AND_DRINK")];
+  const [{ id: accountId }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const add = await rest("/transactions?select=id", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify([
+    { account_id: accountId, date: today, amount: 100, name: "SAMPLE WAREHOUSE ORDER", merchant_name: null, manual: true, category_id: shop },
+    { account_id: accountId, date: today, amount: 7.25, name: "DEMO BAKERY", merchant_name: "Demo Bakery", manual: true, category_id: food },
+    { account_id: accountId, date: today, amount: 9.75, name: "DEMO BAKERY", merchant_name: "Demo Bakery", manual: true, category_id: food },
+  ]) });
+  assert.equal(add.status, 201, await add.clone().text());
+  const [order, ...bakery] = (await add.json()).map((r) => r.id);
+  // Filed by hand, the way picking a category on the list does it (TxnRow).
+  const picked = await rest(`/transactions?id=in.(${bakery.join(",")})`, { method: "PATCH", bearer: token, body: JSON.stringify({ category_id: food, checked_at: new Date().toISOString() }) });
+  assert.ok(picked.status < 300, await picked.clone().text());
+  const before = await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json();
+
+  // A split: $30 of the order was food. The user's own client saves it; the parts come back with the charge.
+  const part = await rest("/transaction_splits", { method: "POST", bearer: token, body: JSON.stringify([{ transaction_id: order, amount: 30, category_id: food }]) });
+  assert.equal(part.status, 201, await part.clone().text());
+  const over = await rest("/transaction_splits", { method: "POST", bearer: token, body: JSON.stringify([{ transaction_id: order, amount: 80, category_id: food }]) });
+  assert.ok(over.status >= 400, "parts can't add up to more than the charge");
+  const [withParts] = await (await rest(`/transactions?select=id,splits:transaction_splits(amount,category:categories(key))&id=eq.${order}`, { bearer: token })).json();
+  assert.deepEqual(withParts.splits, [{ amount: 30, category: { key: "FOOD_AND_DRINK" } }]);
+  const byFood = await (await fetch(`${svc.siteUrl}/transactions?category=${food}`, { headers: { cookie: jar } })).text();
+  assert.match(byFood, /SAMPLE WAREHOUSE ORDER/, "a split charge shows under its part's category");
+  assert.match(byFood, /Split: /);
+  const spending = await fetch(`${svc.siteUrl}/spending`, { headers: { cookie: jar } });
+  assert.equal(spending.status, 200);
+  const after = await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json();
+  assert.equal(after.left.left, before.left.left, "splitting moves money between categories, not out of the total");
+
+  // Two hand-filed Demo Bakery charges: the list offers a rule for them.
+  const list = await (await fetch(`${svc.siteUrl}/transactions`, { headers: { cookie: jar } })).text();
+  assert.match(list, /Demo Bakery[^]*times\\?":2/, "the learned rule reaches the page");
+
+  // A bank link that needs a new sign-in: the tick lists it once (names and words, never tokens), Home shows it.
+  await q("insert into public.plaid_items (user_id, plaid_item_id, access_token, institution_name, status, error, last_synced_at) values ($1, 'e2e-item', 'access-sandbox-not-real', 'Sample Credit Union', 'ITEM_LOGIN_REQUIRED', 'the login details changed', now() - interval '2 days')", [userId]);
+  try {
+    const t = await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json();
+    assert.equal(t.links.length, 1, JSON.stringify(t.links));
+    assert.deepEqual(Object.keys(t.links[0]).sort(), ["id", "kind", "name", "text"]);
+    assert.equal(t.links[0].kind, "signin");
+    assert.doesNotMatch(JSON.stringify(t), /access-sandbox/);
+    const home = await (await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } })).text();
+    assert.match(home, /Sample Credit Union stopped syncing/);
+    assert.match(home, /accounts#connections/);
+    const accounts = await (await fetch(`${svc.siteUrl}/accounts`, { headers: { cookie: jar } })).text();
+    assert.match(accounts, /id="connections"/);
+    assert.match(accounts, /Sign in to Sample Credit Union again/);
+  } finally {
+    await q("delete from public.plaid_items where plaid_item_id = 'e2e-item'");
+    await q("delete from public.transactions where id = any($1)", [[order, ...bakery]]);
+  }
+});

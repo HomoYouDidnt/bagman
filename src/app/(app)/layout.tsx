@@ -4,12 +4,14 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AssistantProvider } from "@/components/Assistant";
+import { LinkAlert } from "@/components/LinkAlert";
 import { Logo } from "@/components/Logo";
 import { MoneyProvider } from "@/components/Money";
 import { Nav, PageTitle, SectionTabs, ThemeToggle, TimeZoneCookie } from "@/components/Nav";
 import { countryOf } from "@/lib/countries";
 import { getUser, userTz } from "@/lib/data";
 import { fmtFor, todayIn } from "@/lib/format";
+import { linkHealth, needsUser } from "@/lib/link-health";
 import { modeOf } from "@/lib/privacy";
 import { createClient } from "@/utils/supabase/server";
 
@@ -27,13 +29,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const today = todayIn(tz);
   // A bank is due a sync when it hasn't synced in 6 hours, or when its last sync came within 4 hours of linking
   // (Plaid fetches older history in the background after a link) and wasn't in the last 10 minutes.
-  const { data: items } = user ? await (await createClient()).from("plaid_items").select("created_at, last_synced_at").eq("user_id", user.id) : { data: [] };
+  const { data: items } = user ? await (await createClient()).from("plaid_items").select("id, institution_name, provider, status, error, created_at, last_synced_at, consent_expires_at").eq("user_id", user.id) : { data: [] };
   const now = Date.now();
   const due = (items ?? []).some((i) => {
     const synced = i.last_synced_at ? Date.parse(i.last_synced_at) : 0;
     return now - synced > 6 * 3600e3 || (synced - Date.parse(i.created_at) < 4 * 3600e3 && now - synced > 10 * 60e3);
   });
   const cards = countryOf(profile?.country).cards;
+  // Bank links that need the user, on every page but Accounts (which shows each one with its own button).
+  const onAccounts = (await headers()).get("x-path")?.startsWith("/accounts");
+  const linkIssues = onAccounts ? [] : needsUser(linkHealth(items ?? [], now));
   return (
     <MoneyProvider fmt={{ ...fmtFor(profile), tz }}>
     <AssistantProvider aiMode={modeOf(user?.user_metadata)}>
@@ -53,7 +58,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       </aside>
       <div className="flex-1 min-w-0 md:py-3 md:pr-3">
         <header className="px-4 md:px-6 py-4 md:pt-2"><PageTitle today={today} /></header>
-        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs cards={cards} />{children}</main>
+        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs cards={cards} /><LinkAlert issues={linkIssues} />{children}</main>
       </div>
     </AssistantProvider>
     </MoneyProvider>

@@ -6,6 +6,7 @@ import { loadCalendar } from "@/lib/bills-calendar-load";
 import { desktopClient, desktopOn, keyOk } from "@/lib/desktop";
 import { dayIn } from "@/lib/format";
 import { loadLeft } from "@/lib/left-this-month-load";
+import { linkHealth, needsUser } from "@/lib/link-health";
 import { syncAllForUser } from "@/lib/sync-user";
 
 // The desktop app's background work, while its window is closed: sync the banks, then say what's due tomorrow and
@@ -57,5 +58,8 @@ export async function POST(request: Request) {
   ]);
   const due = [...cal.events, ...(nextCal?.events ?? [])].filter((e: CalEvent) => e.date === tomorrow && e.kind !== "income")
     .map((e) => ({ key: e.key, name: e.name, amount: e.amount, kind: e.kind, note: e.note ?? null }));
-  return NextResponse.json({ today, tomorrow, synced, affirm, receipts, due, left: l ? { left: l.left, perDay: l.perDay, daysLeft: l.daysLeft, bills: l.bills, cards: l.cards, income: l.income } : null });
+  // Bank connections that need him (sign in again, permission ending, stopped syncing): id, name and words only.
+  const { data: items } = await supabase.from("plaid_items").select("id, institution_name, provider, status, error, created_at, last_synced_at, consent_expires_at");
+  const links = needsUser(linkHealth(items ?? [], Date.now())).map(({ id, name, kind, text }) => ({ id, name, kind, text }));
+  return NextResponse.json({ today, tomorrow, synced, affirm, receipts, due, links, left: l ? { left: l.left, perDay: l.perDay, daysLeft: l.daysLeft, bills: l.bills, cards: l.cards, income: l.income } : null });
 }

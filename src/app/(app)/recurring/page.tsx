@@ -9,7 +9,7 @@ import { RecurringToggle } from "@/components/RecurringToggle";
 import { SubscriptionAlerts } from "@/components/SubscriptionAlerts";
 import { allRows, getUser, today as userToday } from "@/lib/data";
 import { dayLabel, FREQ_LABEL, FREQ_PER_MONTH, money, plural, ymd } from "@/lib/format";
-import { categoryOf, negotiable, subscriptionAlerts, type Charge } from "@/lib/subscriptions";
+import { categoryOf, isInstallment, negotiable, subscriptionAlerts, type Charge } from "@/lib/subscriptions";
 
 type Stream = {
   id: string;
@@ -62,7 +62,8 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   // Same count the calendar shows (it leaves out transfers, stopped charges and a loan's own bank rows).
   const waiting = (await loadCalendar(supabase, uid, today.slice(0, 7), today).catch(() => null))?.pending.length ?? 0;
   const visible = streams.filter((s) => (all ? true : s.active && !s.is_income && (!s.next_date || s.next_date >= today)));
-  const isBill = (s: Stream) => s.category?.key === "RENT_AND_UTILITIES" || s.category?.key === "LOAN_PAYMENTS";
+  // Loans and pay-over-time plans (Affirm, a car loan) sit with bills, not subscriptions.
+  const isBill = (s: Stream) => s.category?.key === "RENT_AND_UTILITIES" || s.category?.key === "LOAN_PAYMENTS" || isInstallment({ ...s, category: s.category ?? null }, txns);
   const subs = visible.filter((s) => !s.is_income && !isBill(s));
   const bills = visible.filter((s) => !s.is_income && isBill(s));
   const income = visible.filter((s) => s.is_income);

@@ -10,7 +10,7 @@ const { findPostgrest } = require("./lib/postgrest.cjs");
 const { dailyBackup } = require("./lib/backup.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
 const { renameEnvKeys } = require("./lib/legacy-names.cjs");
-const { callTick, newReminders, reminderText, leftLine, syncNote } = require("./lib/tick.cjs");
+const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText } = require("./lib/tick.cjs");
 const updater = require("./lib/updater.cjs");
 
 const APP_ID = "com.bagman.desktop";
@@ -38,6 +38,7 @@ let quitting = false;
 let tickTimer = null;
 let lastLeft = null;
 let lastSyncNote = null;
+let lastLinks = []; // bank connections that need him, for the tray
 let tickRunning = false;
 let updateReady = null; // { manifest, zip } once a signed update is downloaded and checked
 let updateChecking = false;
@@ -242,12 +243,18 @@ async function tick({ sync = true, manual = false } = {}) {
     settings.lastTick = new Date().toISOString();
     lastLeft = leftLine(r.left);
     lastSyncNote = syncNote(r);
+    if (Array.isArray(r.links)) lastLinks = r.links;
     const { fresh, notified } = newReminders(r, settings.notified, r.today);
     settings.notified = notified;
     const msg = reminderText(fresh);
     if (msg) notify(msg.title, msg.body, "/calendar");
     if (manual) notify(sync ? "Banks synced" : "Up to date", [lastLeft, lastSyncNote].filter(Boolean).join(". ") || "Nothing new.");
-    else if (lastSyncNote) notify("A bank needs you", `${lastSyncNote}. Open Bagman to fix it.`, "/");
+    if (Array.isArray(r.links)) {
+      const { fresh: newLinks, told } = newLinkAlerts(r, settings.linkAlerts, r.today);
+      settings.linkAlerts = told;
+      const la = linkAlertText(newLinks);
+      if (la && !manual) notify(la.title, la.body, "/accounts#connections");
+    } else if (lastSyncNote && !manual) notify("A bank needs you", `${lastSyncNote}. Open Bagman to fix it.`, "/accounts");
     log(`[tick] synced ${r.synced?.added ?? 0} new, ${r.synced?.errors ?? 0} errors, ${fresh.length} reminders`);
   } catch (e) {
     log(`[tick] failed: ${e?.message}`);
@@ -337,6 +344,11 @@ async function applyUpdate() {
   await quit();
 }
 
+function openPage(path) {
+  showWindow();
+  if (services) win.loadURL(`${services.siteUrl}${path}`);
+}
+
 function notify(title, body, path) {
   if (!Notification.isSupported()) return;
   const n = new Notification({ title, body, icon: icon("icon.png"), silent: false });
@@ -359,7 +371,9 @@ function buildTray() {
     Menu.buildFromTemplate([
       { label: "Open Bagman", click: showWindow },
       ...(lastLeft ? [{ label: lastLeft, enabled: false }] : []),
-      ...(lastSyncNote ? [{ label: lastSyncNote, click: showWindow }] : []),
+      ...(lastLinks.length
+        ? lastLinks.slice(0, 5).map((l) => ({ label: l.text.length > 90 ? `${l.text.slice(0, 89)}…` : l.text, click: () => openPage("/accounts#connections") }))
+        : lastSyncNote ? [{ label: lastSyncNote, click: () => openPage("/accounts") }] : []),
       { type: "separator" },
       { label: tickRunning ? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: () => tick({ sync: true, manual: true }) },
       { label: "Back up now", enabled: !!services?.pool, click: backupNow },

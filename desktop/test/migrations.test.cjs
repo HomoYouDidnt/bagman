@@ -248,3 +248,58 @@ test("0040: a repeat payment found from now on waits for review, hidden; the use
     c.release();
   }
 });
+
+test("0042: a split charge counts each part in its own category; parts are the user's own and never exceed the charge", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000042", other = "eeeeeeee-0000-0000-0000-000000000043";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'split@bagman.test'), ($2, 'split2@bagman.test')", [u, other]);
+  const checking = (await q("insert into public.accounts (user_id, name, type) values ($1, 'Card', 'credit') returning id", [u])).rows[0].id;
+  const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0].id;
+  const [shop, food, home, xfer] = [await cat("GENERAL_MERCHANDISE"), await cat("FOOD_AND_DRINK"), await cat("HOME_IMPROVEMENT"), await cat("TRANSFER_OUT")];
+  const tx = async (id, amount, category) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, category_id) values ($1, $2, $3, '2026-11-20', $4, 'SAMPLE STORE ORDER', $5) returning id",
+    [u, checking, id, amount, category])).rows[0].id;
+  const order = await tx("t42-1", 100, shop);
+  const plain = await tx("t42-2", 20, food);
+  const c = await db.pool.connect();
+  try {
+    const as = (who) => async (sql, args) => {
+      await c.query("begin");
+      try {
+        await c.query("set local role authenticated");
+        await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who, role: "authenticated" })]);
+        const r = (await c.query(sql, args)).rows;
+        await c.query("commit");
+        return r;
+      } catch (e) {
+        await c.query("rollback");
+        throw e;
+      }
+    };
+    const me = as(u), them = as(other);
+    await me("insert into public.transaction_splits (transaction_id, amount, category_id) values ($1, 30, $2), ($1, 25.5, $3)", [order, food, home]);
+    await assert.rejects(me("insert into public.transaction_splits (transaction_id, amount, category_id) values ($1, 45, $2)", [order, food]), /more than the charge/);
+    await assert.rejects(them("insert into public.transaction_splits (transaction_id, amount, user_id) values ($1, 5, $2)", [order, other]), /isn't yours/);
+    await assert.rejects(them("insert into public.transaction_splits (transaction_id, amount) values ($1, 5)", [order]), /isn't yours/);
+    assert.equal((await them("select count(*)::int n from public.transaction_splits")).at(0).n, 0, "someone else sees none");
+    const rows = await me("select category_id, sum(spend)::float spend from public.money_rows('2026-11-01', '2026-11-30') group by 1");
+    const by = Object.fromEntries(rows.map((r) => [r.category_id, r.spend]));
+    assert.deepEqual([by[shop], by[food], by[home]], [44.5, 50, 25.5], "the rest stays in the charge's own category");
+    const [all] = await me("select money_out::float from public.txn_totals(start_date => '2026-11-01')");
+    assert.equal(all.money_out, 120, "the total is the same with or without splits");
+    const [onFood] = await me("select money_out::float from public.txn_totals(cat => $1)", [food]);
+    assert.equal(onFood.money_out, 50, "a category counts its parts of split charges");
+    // A part moved to a transfer drops out of spending, and of the page's money out.
+    await me("update public.transaction_splits set category_id = $1 where category_id = $2", [xfer, home]);
+    assert.equal((await me("select sum(spend)::float s from public.money_rows('2026-11-01', '2026-11-30')")).at(0).s, 94.5);
+    // The bank shrinking the charge below its parts leaves the charge's own piece at 0, never negative.
+    await q("update public.transactions set amount = 40 where id = $1", [order]);
+    const [shrunk] = await me("select sum(spend)::float s from public.money_rows('2026-11-01', '2026-11-30') where category_id = $1", [shop]);
+    assert.equal(shrunk.s, 0);
+    // Deleting the charge deletes its parts.
+    await q("delete from public.transactions where id = $1", [order]);
+    assert.equal((await q("select count(*)::int n from public.transaction_splits where user_id = $1", [u])).rows[0].n, 0);
+    assert.ok(plain);
+  } finally {
+    c.release();
+  }
+});

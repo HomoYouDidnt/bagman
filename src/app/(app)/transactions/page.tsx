@@ -7,7 +7,9 @@ import { AddTransaction } from "@/components/ManualTxn";
 import { TxnRow } from "@/components/TxnRow";
 import { pairTransfers } from "@/lib/transfers";
 import { countryOf } from "@/lib/countries";
-import { accountName, allTags, categories, getUser, today, TXN_SELECT_LIST, withAccountNames, type Txn } from "@/lib/data";
+import { accountName, allRows, allTags, categories, getUser, today, TXN_SELECT_LIST, withAccountNames, type Txn } from "@/lib/data";
+import { LearnedRules } from "@/components/LearnedRules";
+import { learnRules, RULE_COLS, type Rule } from "@/lib/rules";
 import { money, plural, ymd } from "@/lib/format";
 import { fetchChecks } from "@/lib/unsure";
 
@@ -37,7 +39,12 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
 
   let query = supabase.from("transactions").select(TXN_SELECT_LIST, { count: "exact" }).order("date", { ascending: false }).order("id").limit(limit);
   if (q) query = query.or(`name.ilike.%${q}%,merchant_name.ilike.%${q}%,custom_name.ilike.%${q}%`);
-  if (category) query = query.eq("category_id", category);
+  // A charge split across categories (migration 0042) shows under each category one of its parts is in.
+  if (category) {
+    const { data: parts } = await supabase.from("transaction_splits").select("transaction_id").eq("category_id", category).limit(500);
+    const ids = [...new Set((parts ?? []).map((p) => p.transaction_id as string))].filter((id) => UUID.test(id));
+    query = ids.length ? query.or(`category_id.eq.${category},id.in.(${ids.join(",")})`) : query.eq("category_id", category);
+  }
   if (account) query = query.eq("account_id", account);
   if (tag) query = query.contains("tags", [tag]);
   if (since) query = query.gte("date", since);
@@ -53,6 +60,9 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
     // "Is this right?" rows at the top, own rows from the last 90 days (lib/unsure.ts).
     fetchChecks(supabase, user!.id, ymd(now)),
   ]);
+  // Rules learned from the user's own hand-picked categories, offered on the plain list only (lib/rules.ts).
+  const filtered = !!(q || category || account || range || from || to || tag);
+  const learned = filtered ? [] : await learnedOffers(supabase, user!.id, ymd(new Date(now.getTime() - 180 * 864e5)), cats).catch(() => []);
   if (error || acctError || totals.error) throw new Error((error ?? acctError ?? totals.error)!.message);
   const txns = withAccountNames((data ?? []) as unknown as Txn[]);
   const pairs = pairTransfers(txns); // a card payment shows once, on the account it left
@@ -74,6 +84,7 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
   return (
     <div className="space-y-5">
       {checks.total > 0 && <CategoryCheck initial={checks as Checks} cats={cats} closed />}
+      {!!learned.length && <LearnedRules offers={learned} />}
       <Filters
         today={ymd(now)}
         categories={cats.map((c) => ({ id: c.id, label: c.label, icon: c.icon, color: c.color }))}
@@ -120,4 +131,17 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
       </div>
     </div>
   );
+}
+
+type Db = Awaited<ReturnType<typeof getUser>>["supabase"];
+async function learnedOffers(supabase: Db, userId: string, since: string, cats: { id: string; label: string }[]) {
+  const [rows, { data: rules }] = await Promise.all([
+    allRows<{ id: string; name: string; merchant_name: string | null; amount: number; category_id: string | null; checked_at: string | null }>((a, b) =>
+      supabase.from("transactions").select("id, name, merchant_name, amount, category_id, checked_at").eq("user_id", userId).gte("date", since).order("id").range(a, b)),
+    supabase.from("rules").select(RULE_COLS),
+  ]);
+  return learnRules(rows, (rules ?? []) as Rule[]).flatMap((l) => {
+    const c = cats.find((x) => x.id === l.category_id);
+    return c ? [{ match: l.match, direction: l.direction, category: c.label, times: l.times, others: l.others }] : [];
+  });
 }

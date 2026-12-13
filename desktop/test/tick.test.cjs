@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { newReminders, reminderText, leftLine, money, syncNote } = require("../lib/tick.cjs");
+const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText } = require("../lib/tick.cjs");
 
 const result = {
   today: "2026-12-09",
@@ -34,4 +34,27 @@ test("tray line and money", () => {
   assert.equal(leftLine(null), null);
   assert.equal(syncNote({ synced: { added: 3, errors: 1 } }), "1 bank needs you to sign in again");
   assert.equal(syncNote({ synced: { added: 3, errors: 0 } }), null);
+});
+
+test("bank link problems: shown once, again only after they're fixed and come back", () => {
+  const a = { id: "i1", name: "Sample Bank", kind: "signin", text: "Sample Bank stopped syncing. Sign in to Sample Bank again to start it back up." };
+  const b = { id: "i2", name: "Demo Credit Union", kind: "expiring", text: "Demo Credit Union's permission to share ends in 3 days." };
+  let r = newLinkAlerts({ links: [a] }, {}, "2026-01-02");
+  assert.deepEqual(r.fresh, [a]);
+  r = newLinkAlerts({ links: [a] }, r.told, "2026-01-02");
+  assert.deepEqual(r.fresh, []);
+  r = newLinkAlerts({ links: [a, b] }, r.told, "2026-01-03");
+  assert.deepEqual(r.fresh, [b]);
+  r = newLinkAlerts({ links: [b] }, r.told, "2026-01-04"); // a was fixed
+  assert.deepEqual(Object.keys(r.told), ["i2:expiring"]);
+  r = newLinkAlerts({ links: [a, b] }, r.told, "2026-01-05"); // a broke again
+  assert.deepEqual(r.fresh, [a]);
+  assert.deepEqual(newLinkAlerts({}, { "i1:signin": "x" }, "d").fresh, []);
+  assert.equal(linkAlertText([]), null);
+  assert.equal(linkAlertText([a]).title, "A bank needs you");
+  assert.equal(linkAlertText([b]).title, "A bank connection is ending soon");
+  assert.match(linkAlertText([a, b]).title, /^2 bank connections/);
+  assert.equal(syncNote({ links: [] , synced: { errors: 2 } }), null);
+  assert.equal(syncNote({ links: [a] }), a.text);
+  assert.equal(syncNote({ links: [a, b] }), "2 bank connections need you");
 });

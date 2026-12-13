@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeLines, checkinFacts, sameDollars, type CheckinFacts } from "@/lib/checkins";
-import { allRows, today as todayDate, displayName, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
+import { allRows, expandSplits, today as todayDate, displayName, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
 import { runViaHelper } from "@/lib/llm/helper";
 import { runCodex, runGemini, runOpencode } from "@/lib/llm/cli-snapshot";
 import { AGENT_DIR, runClaudeCode } from "@/lib/llm/claude-code";
@@ -97,7 +97,7 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
   const checking = accts.filter((a) => a.included && a.type === "depository" && a.subtype !== "savings");
   const words = cashWords(accts);
   const facts = checkinFacts({
-    txns: txns.filter(isSpend).map((t) => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null })),
+    txns: expandSplits(txns).filter(isSpend).map((t) => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null })),
     streams: (streams ?? []).map((s) => ({ ...s, average_amount: Number(s.average_amount), last_amount: s.last_amount == null ? null : Number(s.last_amount) })),
     cash: checking.length ? checking.reduce((s, a) => s + Number(a.current_balance ?? 0), 0) : null,
     // Available when the bank gives it, per account, else that account's balance (cashBalance in insights.ts).

@@ -5,6 +5,7 @@ import { cache } from "react";
 import { dayIn, fmtFor, setFmtScope, US_FMT, type Fmt } from "@/lib/format";
 import { ensureRates } from "@/lib/fx";
 import { typicalMonth } from "@/lib/insights";
+import { expandSplits } from "@/lib/splits";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createClient } from "@/utils/supabase/server";
 
@@ -28,12 +29,17 @@ export type Txn = {
   category: Category | null;
   account: { id: string; name: string; custom_name?: string | null; mask: string | null; included: boolean; owner_label?: string | null; type?: string | null } | null;
   receipts?: { id: string }[]; // receipts matched to this charge (migration 0039)
+  splits?: { id: string; amount: number; category_id: string | null; note: string | null; category: Category | null }[]; // parts in other categories (migration 0042)
 };
 
 export const TXN_SELECT =
-  "id, date, amount, name, merchant_name, custom_name, logo_url, pending, note, ignored, tags, manual, currency, category_id, plaid_category, category:categories(id, key, label, icon, color, kind), account:accounts(id, name, custom_name, mask, included, owner_label, type)";
+  "id, date, amount, name, merchant_name, custom_name, logo_url, pending, note, ignored, tags, manual, currency, category_id, plaid_category, category:categories(id, key, label, icon, color, kind), account:accounts(id, name, custom_name, mask, included, owner_label, type), splits:transaction_splits(id, amount, category_id, note, category:categories(id, key, label, icon, color, kind))";
 // The lists you click through also show which charges have a receipt (migration 0039).
 export const TXN_SELECT_LIST = `${TXN_SELECT}, receipts(id)`;
+
+// A split charge (migration 0042) adds up as its pieces, each in its own category: expandSplits before isSpend when
+// summing by category. The Transactions list keeps the charge whole.
+export { expandSplits };
 
 // Account names: the user's rename (custom_name, migration 0013) wins over the bank's name.
 export const accountName = (a: { name: string; custom_name?: string | null }) => a.custom_name || a.name;
@@ -88,13 +94,14 @@ export async function allRows<T>(page: (from: number, to: number) => Page) {
 }
 
 // The signed-in user's own transactions from gte (and before lt). Partner-shared rows are left out: they are not your money.
+// Split charges come back as their pieces (expandSplits), so spending and budgets add each part to its own category.
 export async function transactionsSince(gte: string, lt?: string) {
   const { supabase, user } = await getUser();
-  return allRows<Txn>((from, to) => {
+  return expandSplits(await allRows<Txn>((from, to) => {
     let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", user!.id).gte("date", gte);
     if (lt) q = q.lt("date", lt);
     return q.order("date", { ascending: false }).order("id").range(from, to);
-  });
+  }));
 }
 
 // Totals from SQL (migration 0014), own rows only, same rules as isSpend / isIncome. income is money in, positive.

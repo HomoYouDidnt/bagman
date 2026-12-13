@@ -1,3 +1,4 @@
+import { linkHealth, type LinkRow } from "@/lib/link-health";
 import { Banknote, BarChart3, Bitcoin, Car, CreditCard, Gem, HandCoins, House, Landmark, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { AccountEdit } from "@/components/AccountEdit";
@@ -56,11 +57,13 @@ export default async function Accounts() {
   const [{ data }, { data: manual }] = await Promise.all([
     supabase
       .from("plaid_items")
-      .select("id, institution_name, institution_logo, institution_color, last_synced_at, status, error, provider, accounts(id, name, official_name, custom_name, mask, type, subtype, current_balance, currency, home:home_balance, included, holdings(id, name, ticker, type, quantity, value, cost_basis))")
+      .select("id, institution_name, institution_logo, institution_color, last_synced_at, consent_expires_at, created_at, status, error, provider, accounts(id, name, official_name, custom_name, mask, type, subtype, current_balance, currency, home:home_balance, included, holdings(id, name, ticker, type, quantity, value, cost_basis))")
       .order("created_at"),
     supabase.from("accounts").select("id, name, custom_name, mask, type, subtype, current_balance:balance, currency, home:home_balance, included").eq("manual", true).eq("user_id", user!.id),
   ]);
   const items = (data ?? []) as unknown as Item[];
+  // What's wrong with each connection, in the same words as the banner and the tray (link-health.ts).
+  const issueOf = new Map(linkHealth(items as unknown as LinkRow[], Date.now()).map((i) => [i.id, i]));
   // How far back each bank's transactions go, so a short history doesn't read as a strange month.
   const since = new Map(await Promise.all(items.map(async (i) => {
     const ids = i.accounts.map((a) => a.id);
@@ -159,7 +162,7 @@ export default async function Accounts() {
 
       {!!items.length && (
         <div className="space-y-3">
-          <div className="section-label px-1">Connections</div>
+          <div id="connections" className="section-label px-1 scroll-mt-6">Connections</div>
           <section className="card overflow-hidden">
             {items.map((item) => (
               <div key={item.id} className="flex flex-wrap items-center gap-4 px-6 py-4 border-b border-line last:border-0">
@@ -167,15 +170,15 @@ export default async function Accounts() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     {item.institution_name ?? "Bank"}
-                    {item.status && item.status !== "ok" && <span className="text-xs font-medium text-bad border border-bad rounded-full px-2 py-0.5">Needs attention</span>}
+                    {issueOf.get(item.id) && <span className={`text-xs font-medium rounded-full px-2 py-0.5 border ${["expiring", "stale", "waiting"].includes(issueOf.get(item.id)!.kind) ? "text-muted border-line" : "text-bad border-bad"}`}>{issueOf.get(item.id)!.kind === "waiting" ? "Waiting on the bank" : issueOf.get(item.id)!.kind === "expiring" ? "Ending soon" : "Needs attention"}</span>}
                   </div>
                   <div className="text-xs text-muted">
-                    {item.status && item.status !== "ok"
-                      ? item.status === "ITEM_LOGIN_REQUIRED" ? "Sign in to your bank again to keep syncing." : (item.error ?? "This connection stopped syncing.")
+                    {issueOf.get(item.id)
+                      ? issueOf.get(item.id)!.text
                       : `${holds(item.accounts) ? `${holds(item.accounts)} · ` : ""}${plural(item.accounts.length, "account")}${since.get(item.id) ? ` · history from ${new Date(`${since.get(item.id)}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}` : ""} · synced ${item.last_synced_at ? ago(item.last_synced_at) : "never"}`}
                   </div>
                 </div>
-                <ConnectionActions itemId={item.id} broken={item.provider === "plaid" && !!item.status && item.status !== "ok"} name={item.institution_name ?? "this bank"} />
+                <ConnectionActions itemId={item.id} broken={!!issueOf.get(item.id)?.fix} name={item.institution_name ?? "this bank"} />
               </div>
             ))}
           </section>

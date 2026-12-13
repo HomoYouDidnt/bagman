@@ -49,10 +49,33 @@ function leftLine(left) {
   return `Left this month: ${money(left.left)}${left.daysLeft ? ` (safe to spend ${money(left.perDay)} a day)` : ""}`;
 }
 
+// Older servers send no links list; fall back to the count of failed syncs.
 const syncNote = (result) => {
+  if (Array.isArray(result?.links)) {
+    const n = result.links.length;
+    if (!n) return null;
+    return n === 1 ? result.links[0].text : `${n} bank connections need you`;
+  }
   const s = result?.synced;
   if (!s || !(s.errors > 0)) return null;
   return `${s.errors} bank${s.errors === 1 ? " needs" : "s need"} you to sign in again`;
 };
 
-module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote };
+// Bank connection problems not yet shown. told maps "id:kind" to the day it was shown; a problem that's fixed drops
+// out, so if it comes back it's shown again. A problem is shown once, not every sync.
+function newLinkAlerts(result, told, today) {
+  const links = Array.isArray(result?.links) ? result.links : [];
+  const now = new Set(links.map((l) => `${l.id}:${l.kind}`));
+  const kept = Object.fromEntries(Object.entries(told ?? {}).filter(([k]) => now.has(k)));
+  const fresh = links.filter((l) => !kept[`${l.id}:${l.kind}`]);
+  for (const l of fresh) kept[`${l.id}:${l.kind}`] = today;
+  return { fresh, told: kept };
+}
+
+function linkAlertText(items) {
+  if (!items.length) return null;
+  if (items.length === 1) return { title: items[0].kind === "expiring" ? "A bank connection is ending soon" : "A bank needs you", body: items[0].text };
+  return { title: `${items.length} bank connections need you`, body: items.slice(0, 3).map((l) => l.name).join(", ") + (items.length > 3 ? ` and ${items.length - 3} more` : "") + ". Open Accounts to fix them." };
+}
+
+module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText };

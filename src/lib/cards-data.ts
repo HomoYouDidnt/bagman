@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CARDS, currentEarn, earnsRewards, ownedCards, rank, withReferrals, yearlySpend } from "@/lib/cards";
 import type { Band } from "@/lib/credit";
-import { isSpend, TXN_SELECT, type Txn } from "@/lib/data";
+import { expandSplits, isSpend, TXN_SELECT, type Txn } from "@/lib/data";
 import { ymd } from "@/lib/format";
 
 export const REFERRALS_FILE = "src/data/card-referrals.json";
@@ -37,7 +37,7 @@ export async function cardMatches(supabase: SupabaseClient, userId: string, band
     yearOfTxns(supabase, userId, since),
     supabase.from("accounts").select("name, official_name, custom_name, mask").eq("type", "credit").eq("user_id", userId),
   ]);
-  const spendTx = txns.filter((t) => isSpend(t) && earnsRewards({ key: t.category?.key, plaid: t.plaid_category, name: t.name }));
+  const spendTx = expandSplits(txns).filter((t) => isSpend(t) && earnsRewards({ key: t.category?.key, plaid: t.plaid_category, name: t.name }));
   const spend = yearlySpend(spendTx.map((t) => ({ date: t.date, amount: t.amount, key: t.category?.key })));
   const cards = withReferrals(CARDS, referralLinks());
   const owned = ownedCards(accts ?? [], cards);

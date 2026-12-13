@@ -1,7 +1,7 @@
 // Price hikes, overlapping services, cancel links and bill negotiation for recurring charges.
 // Pure: no "@/" imports, so subscriptions.test.ts runs with plain node.
 
-export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean };
+export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean; category?: { key?: string | null } | null };
 export type Charge = { merchant_name: string | null; name: string; amount: number; date: string; plaid_category?: string | null };
 export type Alert =
   | { kind: "price_hike"; merchant: string; from: number; to: number; date: string }
@@ -35,6 +35,24 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const service = (merchant: string) => SERVICES.find((s) => s.match.test(norm(merchant)));
 export const cancelUrl = (merchant: string) => service(merchant)?.cancel ?? null;
 
+// Pay-over-time lenders and loan servicers. Each loan is its own repeating charge with its own amount and due day,
+// so several from one lender are several loans, never a duplicate subscription to cancel.
+const LENDER = /\b(affirm|klarna|afterpay|sezzle|zip ?pay|quadpay|uplift|katapult|splitit|paypal (pay in|credit)|apple pay later|navient|nelnet|mohela|aidvantage|edfinancial|sallie mae|great lakes ed|lendingclub|upstart|best egg|prosper funding|onemain|avant)\b|\b(loan|loans|mortgage|financing|installment|instalment|lease pmt|car payment)\b/;
+
+/** A loan or installment payment (car loan, Affirm, mortgage): a debt payment, not a subscription. By Bagman's
+ *  category first, then the bank's category on most of its charges, then the lender's name. */
+export function isInstallment(s: Stream, txns: Charge[] = []) {
+  const key = s.category?.key ?? "";
+  if (key === "LOAN_PAYMENTS" || key === "CREDIT_CARD_PAYMENT") return true;
+  if (LENDER.test(norm(s.merchant_name))) return true;
+  const c = chargesFor(s, txns);
+  return c.length > 0 && c.filter((t) => /^(LOAN_PAYMENTS|CREDIT_CARD_PAYMENT)/.test(t.plaid_category ?? "")).length * 2 > c.length;
+}
+
+const perMonth = (s: Stream) => s.average_amount * (PER_MONTH[s.frequency ?? ""] ?? 1);
+// The same price: within 2%, or 50 cents for small ones.
+const sameAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.5, Math.max(Math.abs(a), Math.abs(b)) * 0.02);
+
 // Charges from this stream's merchant, oldest first.
 const chargesFor = (s: Stream, txns: Charge[]) => {
   const m = norm(s.merchant_name);
@@ -54,28 +72,38 @@ export function priceHike(s: Stream, txns: Charge[]) {
 }
 
 export function subscriptionAlerts(streams: Stream[], txns: Charge[]): Alert[] {
-  const live = streams.filter((s) => s.active !== false && !s.is_income);
+  // Loans and pay-over-time plans are debts with their own schedules: never a price hike or a duplicate.
+  const live = streams.filter((s) => s.active !== false && !s.is_income && !isInstallment(s, txns));
   const alerts: Alert[] = [];
+  const byName = new Map<string, Stream[]>();
+  for (const s of live) byName.set(norm(s.merchant_name), [...(byName.get(norm(s.merchant_name)) ?? []), s]);
   for (const s of live) {
+    // Two plans from one merchant share its charges, so a cheaper one next to a dearer one isn't a price rise.
+    if ((byName.get(norm(s.merchant_name))?.length ?? 0) > 1) continue;
     const h = priceHike(s, txns);
     if (h) alerts.push({ kind: "price_hike", merchant: s.merchant_name, ...h });
   }
-  // Same group (two music apps) or same merchant twice (two Netflix plans).
+  // Two services that do the same job (two music apps): different merchants in one group of SERVICES.
   const groups = new Map<string, Stream[]>();
   for (const s of live) {
-    const key = service(s.merchant_name)?.group ?? `same:${norm(s.merchant_name)}`;
-    groups.set(key, [...(groups.get(key) ?? []), s]);
+    const g = service(s.merchant_name)?.group;
+    if (g) groups.set(g, [...(groups.get(g) ?? []), s]);
   }
-  for (const [key, list] of groups) {
-    if (list.length < 2) continue;
-    const same = new Set(list.map((s) => norm(s.merchant_name))).size === 1;
-    alerts.push({
-      kind: "duplicate",
-      group: same ? list[0].merchant_name : key,
-      same,
-      merchants: list.map((s) => s.merchant_name),
-      monthly: Math.round(list.reduce((t, s) => t + s.average_amount * (PER_MONTH[s.frequency ?? ""] ?? 1), 0) * 100) / 100,
-    });
+  for (const [group, list] of groups) {
+    if (new Set(list.map((s) => norm(s.merchant_name))).size < 2) continue;
+    alerts.push({ kind: "duplicate", group, same: false, merchants: list.map((s) => s.merchant_name), monthly: Math.round(list.reduce((t, s) => t + perMonth(s), 0) * 100) / 100 });
+  }
+  // The same thing paid twice: one merchant, the same price, the same cadence. One name alone isn't enough: a gym
+  // and its personal training, or two different plans, repeat under one name and are both real.
+  for (const [, list] of byName) {
+    const twins: Stream[][] = [];
+    for (const s of list) {
+      const set = twins.find((t) => (t[0].frequency ?? "") === (s.frequency ?? "") && sameAmount(t[0].average_amount, s.average_amount));
+      if (set) set.push(s);
+      else twins.push([s]);
+    }
+    for (const t of twins.filter((t) => t.length > 1))
+      alerts.push({ kind: "duplicate", group: t[0].merchant_name, same: true, merchants: t.map((s) => s.merchant_name), monthly: Math.round(t.reduce((n, s) => n + perMonth(s), 0) * 100) / 100 });
   }
   return alerts;
 }

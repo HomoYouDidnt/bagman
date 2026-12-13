@@ -14,7 +14,7 @@ import { validGoalPlan, type GoalPlan } from "@/lib/advice";
 import { isInterest } from "@/lib/debt";
 import { loadStreams } from "@/lib/llm/tools/subscriptions";
 import { ESSENTIAL_KEYS, type CardOffer, type Facts } from "@/lib/plan";
-import { cancelUrl, categoryOf, negotiable, subscriptionAlerts } from "@/lib/subscriptions";
+import { cancelUrl, categoryOf, isInstallment, negotiable, subscriptionAlerts } from "@/lib/subscriptions";
 import { IRS, marginalRate, TAX_YEAR } from "@/lib/tax";
 
 type Profile = Record<string, unknown> & { country?: string; currency?: string; state?: string; match?: string; income?: string; age?: string; dependents?: string; filing?: string; work?: string; goals?: string[] };
@@ -82,7 +82,8 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
       name: s.merchant_name, yearly: r2(yearlyOf(s)), frequency: s.frequency,
       cat: catOf(s.category?.key ?? PLAID_KEYS.find((k) => plaid?.includes(k))),
       negotiable: negotiable(s.merchant_name, plaid), cancelUrl: cancelUrl(s.merchant_name), nextDate: s.next_date,
-      sub: !BILL_KEYS.includes(s.category?.key ?? ""),
+      // A loan or pay-over-time plan is a debt payment, never one of "your subscriptions".
+      sub: !BILL_KEYS.includes(s.category?.key ?? "") && !isInstallment({ ...stream, category: s.category }, charges),
     };
   }).sort((a, b) => b.yearly - a.yearly);
 

@@ -99,3 +99,35 @@ export function validRules(proposed: unknown, cats: { id: string; label: string 
   }
   return out;
 }
+
+export type Learned = { match: string; direction: "in" | "out" | null; category_id: string; times: number; others: number };
+type Checked = T & { id: string; category_id: string | null; checked_at?: string | null; custom_name?: string | null };
+const learnKey = (t: T) => (t.merchant_name?.trim() || t.name.replace(/[#*]?\s*\d[\d\s-]{2,}.*$/, "").trim()).slice(0, 80);
+
+/** Rules worth offering from the user's own corrections: a merchant they filed by hand into one category at least
+ * twice, with nothing they picked by hand saying otherwise, that no rule already files there. others: its charges
+ * that aren't in that category yet. Newest correction first, at most `max`. Pure; nothing saves. */
+export function learnRules(rows: Checked[], rules: Rule[], max = 3): Learned[] {
+  const by = new Map<string, Checked[]>();
+  for (const t of rows) {
+    const k = learnKey(t).toLowerCase();
+    if (k.length >= 2) by.set(k, [...(by.get(k) ?? []), t]);
+  }
+  const out: (Learned & { last: string })[] = [];
+  for (const list of by.values()) {
+    const hand = list.filter((t) => t.checked_at && t.category_id);
+    if (hand.length < 2) continue;
+    const cats = new Set(hand.map((t) => t.category_id));
+    if (cats.size !== 1) continue; // they filed it two ways: not one rule
+    const category_id = hand[0].category_id!;
+    const signs = new Set(hand.map((t) => Math.sign(Number(t.amount))));
+    const direction: "in" | "out" | null = signs.size === 1 ? (signs.has(-1) ? "in" : "out") : null;
+    const match = learnKey(hand[0]);
+    if (rules.some((r) => r.category_id && matches(r, hand[0]))) continue; // a rule already decides it
+    const draft = { match, amount_min: null, amount_max: null, direction };
+    if (!hand.every((t) => matches(draft, t))) continue;
+    const others = list.filter((t) => matches(draft, t) && t.category_id !== category_id).length;
+    out.push({ match, direction, category_id, times: hand.length, others, last: hand.map((t) => t.checked_at!).sort().at(-1)! });
+  }
+  return out.sort((a, b) => b.last.localeCompare(a.last)).slice(0, max).map((l) => ({ match: l.match, direction: l.direction, category_id: l.category_id, times: l.times, others: l.others }));
+}
