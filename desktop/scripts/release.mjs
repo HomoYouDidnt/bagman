@@ -21,6 +21,21 @@ const repo = resolve(desktop, "..");
 const pubPath = join(desktop, "build", "update-key.pem");
 const [cmd, arg] = process.argv.slice(2);
 
+// The key as pasted into a GitHub secret: line breaks may have become spaces, CRLF or literal \n, and lines may be
+// indented. Rebuild a clean PEM, or say what's wrong without printing any of it.
+function keyFromEnv(raw) {
+  const text = String(raw).replace(/\\n/g, "\n");
+  const m = /-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/.exec(text);
+  if (!m) {
+    const label = /-----BEGIN ([A-Z ]+)-----/.exec(text)?.[1];
+    throw new Error(label ? `BAGMAN_UPDATE_KEY has a BEGIN ${label} line but no matching END line, so it was cut off when pasted.` : `BAGMAN_UPDATE_KEY isn't a key: ${text.trim().length} characters and no BEGIN line.`);
+  }
+  if (m[1] !== "PRIVATE KEY") throw new Error(`BAGMAN_UPDATE_KEY holds a ${m[1]}, not the private key.`);
+  const body = m[2].replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]+=*$/.test(body)) throw new Error("BAGMAN_UPDATE_KEY's key text has characters a key can't have.");
+  return `-----BEGIN PRIVATE KEY-----\n${body.match(/.{1,64}/g).join("\n")}\n-----END PRIVATE KEY-----\n`;
+}
+
 const inside = (p) => !relative(repo, resolve(p)).startsWith("..");
 
 if (cmd === "keygen") {
@@ -47,7 +62,8 @@ if (cmd === "keygen") {
     createReadStream(zip).on("data", (c) => h.update(c)).on("error", rej).on("end", () => res(h.digest("hex")));
   });
   const manifest = Buffer.from(JSON.stringify({ app: "bagman-desktop", version, file, size: statSync(zip).size, sha256 }, null, 2) + "\n");
-  const key = createPrivateKey(fromEnv ? process.env.BAGMAN_UPDATE_KEY.replace(/\\n/g, "\n") : readFileSync(arg));
+  const key = createPrivateKey(fromEnv ? keyFromEnv(process.env.BAGMAN_UPDATE_KEY) : readFileSync(arg));
+  if (key.asymmetricKeyType !== "ed25519") throw new Error(`The private key is ${key.asymmetricKeyType}, not Ed25519.`);
   const sig = sign(null, manifest, key);
   if (!existsSync(pubPath) || !verify(null, manifest, createPublicKey(readFileSync(pubPath)), sig))
     throw new Error("This key doesn't match build/update-key.pem, so the app would turn the release down.");

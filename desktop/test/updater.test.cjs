@@ -158,4 +158,23 @@ test("the release script signs a zip the app accepts, and keeps the private key 
   const again = u.readManifest(readFileSync(join(work, "dist", "release", "bagman-update.json")), readFileSync(join(work, "dist", "release", "bagman-update.json.sig"), "utf8"), key);
   assert.equal(again.error, undefined);
   assert.throws(() => execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: "" } }), "an empty key is refused");
+  // a key mangled by pasting (CRLF, indented lines, line breaks turned to spaces) still signs
+  const pem = readFileSync(join(keyDir, "bagman-update-key.private.pem"), "utf8");
+  for (const mangled of [pem.replace(/\n/g, "\r\n"), pem.split("\n").map((l) => "    " + l).join("\n"), pem.replace(/\n/g, " ")]) {
+    fs.rmSync(join(work, "dist", "release"), { recursive: true });
+    execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: mangled } });
+  }
+  // and a wrong paste says what's wrong without printing the secret
+  const why = (v) => {
+    try {
+      execFileSync(process.execPath, ["scripts/release.mjs", "sign", "--env"], { cwd: work, stdio: "pipe", env: { ...process.env, BAGMAN_UPDATE_KEY: v } });
+    } catch (e) {
+      return String(e.stderr);
+    }
+    assert.fail("signed with a bad key");
+  };
+  assert.match(why(" "), /isn't a key: 0 characters/);
+  assert.match(why(readFileSync(join(work, "build", "update-key.pem"), "utf8")), /holds a PUBLIC KEY, not the private key/);
+  assert.match(why(pem.slice(0, 60)), /cut off/);
+  assert.doesNotMatch(why(pem.slice(0, 60)), new RegExp(pem.split("\n")[1].slice(0, 20).replace(/[+/]/g, "\\$&")));
 });
