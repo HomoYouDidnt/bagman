@@ -82,7 +82,9 @@ test("the stand-in process reports when Postgres exits", async () => {
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 400)"]);
   const proc = watchPid(child.pid, 50);
   assert.equal(proc.exitCode, null);
-  await new Promise((r) => proc.once("exit", r));
+  // watchPid's timer doesn't hold the process open (Bagman's own does), so this test keeps it open while it waits.
+  const hold = setInterval(() => {}, 1000);
+  await new Promise((r) => proc.once("exit", r)).finally(() => clearInterval(hold));
   assert.equal(proc.exitCode, 0);
 });
 
