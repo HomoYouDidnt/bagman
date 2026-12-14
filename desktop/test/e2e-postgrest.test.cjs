@@ -978,3 +978,32 @@ test("0.4.6 spending taper: essential defaults, a rule that only marks a store, 
     if (madeRules.length) await q("delete from public.rules where id = any($1)", [madeRules]);
   }
 });
+
+test("0.4.7 a loan's own payment rows (PRINCIPAL, INTEREST as money in) are never a Home check; a refund in checking still is", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const fees = (await q("select id from public.categories where user_id is null and key = 'BANK_FEES'")).rows[0].id;
+  const pay = (await q("select id from public.categories where user_id is null and key = 'LOAN_PAYMENTS'")).rows[0].id;
+  const fun = (await q("select id from public.categories where user_id is null and key = 'ENTERTAINMENT'")).rows[0].id;
+  const [{ id: checking }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const loan = (await q("insert into public.accounts (user_id, name, type, subtype, manual, current_balance) values ($1, 'Sample auto loan', 'loan', 'auto', false, 9000) returning id", [userId])).rows[0].id;
+  const day = new Date(Date.parse(`${appToday()}T00:00:00Z`) - 5 * 864e5).toISOString().slice(0, 10);
+  const ids = (await q(`insert into public.transactions (user_id, account_id, date, amount, name, category_id, plaid_category, manual, pending, ignored)
+      values ($1, $2, $4, -173.29, 'INTEREST', $3, 'BANK_FEES_INTEREST_CHARGE', false, false, false),
+             ($1, $2, $4, -611.42, 'PRINCIPAL', $5, 'LOAN_PAYMENTS_OTHER_PAYMENT', false, false, false),
+             ($1, $6, $4, -48.17, 'DEMO ARCADE REFUND', $7, null, true, false, false) returning id`, [userId, loan, fees, day, pay, checking, fun])).rows.map((r) => r.id);
+  try {
+    const page = await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } });
+    const body = await page.text();
+    assert.equal(page.status, 200, logs.slice(-20).join("\n"));
+    // The check card's rows reach the page as data ("amount":-48.17 beside "reason"); the recent list shows +$173.29 as text, so
+    // look only at the check rows' amounts, not the whole page.
+    const asked = (n) => new RegExp(`amount\\\\*":${n.replace(".", "\\.")}(?![0-9])`).test(body);
+    assert.equal(asked("-173.29"), false, "a loan's interest split is not a question");
+    assert.equal(asked("-611.42"), false, "nor its principal");
+    assert.equal(asked("-48.17"), true, "money in to checking on a spend category is still asked about");
+    assert.match(body, /money-in/);
+  } finally {
+    await q("delete from public.transactions where id = any($1)", [ids]);
+    await q("delete from public.accounts where id = $1", [loan]);
+  }
+});

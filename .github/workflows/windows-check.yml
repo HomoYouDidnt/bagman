@@ -70,7 +70,7 @@ jobs:
         run: cd desktop && bash test/windows/as-normal-user.sh 1800 npm test
 
       - name: Full app test against Windows PostgREST
-        run: cd desktop && BAGMAN_TEST_POSTGREST="$(cygpath -w "$PWD/vendor/postgrest")" bash test/windows/as-normal-user.sh 1500 node --test test/e2e-postgrest.test.cjs
+        run: cd desktop && BAGMAN_TEST_POSTGREST="$(cygpath -w "$PWD/vendor/postgrest")" bash test/windows/as-normal-user.sh 1500 node --test --require ./test/fixtures/exit-reason.cjs test/e2e-postgrest.test.cjs
 
       - name: The zip that ships
         if: ${{ inputs.release-artifact }}

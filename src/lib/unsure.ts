@@ -7,17 +7,21 @@ export type CheckRow = {
   id: string; date: string; amount: number; name: string; merchant_name: string | null; custom_name: string | null;
   logo_url: string | null; currency: string | null; category_id: string | null; plaid_confidence: string | null; manual: boolean;
   category: { id: string; key: string; label: string; kind: "spend" | "income" | "transfer"; icon?: string; color?: string } | null;
+  account?: { type: string | null } | null;
 };
 export type Reason = "none" | "low" | "money-in" | "transfer" | "unknown";
 
 // The one select both clients run: own, not hidden, not pending, never answered (migration 0023), last 90 days.
-export const CHECK_COLS = "id, date, amount, name, merchant_name, custom_name, logo_url, currency, category_id, plaid_confidence, manual, category:categories(id, key, label, kind, icon, color)";
+export const CHECK_COLS = "id, date, amount, name, merchant_name, custom_name, logo_url, currency, category_id, plaid_confidence, manual, category:categories(id, key, label, kind, icon, color), account:accounts(type)";
 // ponytail: one fixed size for "large" in every currency; scale it by the user's typical month if it flags too much or too little.
 export const LARGE_TRANSFER = 500;
 const LOW = new Set(["LOW", "UNKNOWN"]);
 
 /** Why a row needs a check, most telling reason first, or null when it looks right. */
 export function unsureReason(t: CheckRow): Reason | null {
+  // A loan's own rows are its payments as the bank posts them ("PRINCIPAL", "INTEREST" as money in: the balance going
+  // down, interest filed under Fees). They count toward nothing but the Debt page, which reads them by name; never ask.
+  if (t.account?.type === "loan") return null;
   if (!t.category || t.category.key === "OTHER") return "none";
   if (t.plaid_confidence && LOW.has(t.plaid_confidence)) return "low";
   if (t.amount < 0 && t.category.kind === "spend") return "money-in";
