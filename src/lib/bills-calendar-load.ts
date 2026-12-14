@@ -10,16 +10,16 @@ type Row = {
   plaid_stream_id: string; cal_review: "new" | "yes" | "no";
   ended_on?: string | null; vouched?: boolean;
 };
-type Loan = { id: string; name: string; custom_name: string | null; subtype: string | null; manual: boolean; balance: number | null; debt_payment: number | null; pay_amount: number | null; pay_day: number | null; pay_match: string | null; cal_review: "new" | "yes" | "no" };
+type Loan = { id: string; name: string; custom_name: string | null; subtype: string | null; manual: boolean; balance: number | null; debt_payment: number | null; pay_amount: number | null; pay_day: number | null; pay_match: string | null; cal_review: "new" | "yes" | "no"; pay_next?: string | null };
 const KIND: Record<string, string> = { student: "Student loan", auto: "Car loan", mortgage: "Mortgage" };
 const REC = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, plaid_stream_id, cal_review, ended_on, category:home_category(key), account:accounts(type)";
 const one = <T,>(x: T | T[] | null) => (Array.isArray(x) ? x[0] ?? null : x);
 
 export async function loadCalendar(supabase: SupabaseClient, uid: string, month: string, today: string): Promise<CalMonth> {
   const thisMonth = month === today.slice(0, 7);
-  const [{ data: rec, error }, { data: acc }, { data: plan, error: pe }, { data: moved }, { data: chg, error: ce }] = await Promise.all([
+  const [{ data: rec, error }, { data: acc }, { data: plan, error: pe }, { data: moved }, { data: chg, error: ce }, { data: aff }] = await Promise.all([
     supabase.from("recurring").select(REC).eq("user_id", uid),
-    supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, cal_review").eq("user_id", uid).eq("type", "loan"),
+    supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, pay_next, cal_review").eq("user_id", uid).eq("type", "loan"),
     supabase.from("planned").select("id, name, amount, income, day, active").eq("user_id", uid),
     // This month's money in and out of checking and savings, to see a hand-added item that already arrived early.
     thisMonth
@@ -27,6 +27,8 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
           .eq("ignored", false).gte("date", `${month}-01`).lte("date", today)
       : Promise.resolve({ data: [] }),
     supabase.from("cal_changes").select("id, item, op, on_date, to_date, name, amount, income").eq("user_id", uid),
+    // Which Affirm plans have had a payment yet: one that hasn't can't have paid this month already.
+    supabase.from("affirm_plans").select("account_id, paid").eq("user_id", uid),
   ]);
   if (error) throw new Error(error.message);
   // A database from before your-changes (no table yet) just has none.
@@ -49,9 +51,11 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
     category: one(r.category)?.key ?? null,
     review: r.cal_review, source: r.plaid_stream_id.startsWith("bagman:") ? "bagman" : "bank", ended_on: r.ended_on ?? null,
   }));
+  const paidOn = new Map(((aff ?? []) as { account_id: string | null; paid: number }[]).filter((p) => p.account_id).map((p) => [p.account_id!, Number(p.paid) > 0]));
   const loans: CalLoan[] = allLoans.filter((l) => l.manual).map((l) => {
     const payment = l.pay_amount != null ? Number(l.pay_amount) : l.debt_payment != null ? Number(l.debt_payment) : null;
-    return { id: l.id, name: l.custom_name || l.name, payment, pay_day: l.pay_day, pay_match: l.pay_match, owed: Math.abs(Number(l.balance ?? 0)), review: l.cal_review };
+    return { id: l.id, name: l.custom_name || l.name, payment, pay_day: l.pay_day, pay_match: l.pay_match, owed: Math.abs(Number(l.balance ?? 0)), review: l.cal_review,
+      next: l.pay_next ?? null, started: paidOn.get(l.id) ?? false };
   });
   const planned: CalPlanned[] = ((plan ?? []) as CalPlanned[]).map((p) => ({ ...p, amount: Number(p.amount), day: Number(p.day) }));
   const seen: CalSeen[] = ((moved ?? []) as { date: string; amount: number }[]).map((t) => ({ date: t.date, amount: Number(t.amount) }));

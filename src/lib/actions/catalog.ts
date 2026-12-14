@@ -94,12 +94,12 @@ export const ACTIONS: ActionDef[] = [
 
   // Debts.
   def({ id: "debt.add_personal", title: "Add money you owe someone", tier: "tap", ai: "run", page: "/debt", ui: ["AddAccounts.tsx accounts"],
-    args: z.object({ name, owed: money, payment: money, day: z.number().int().min(1).max(31), match: z.string().trim().min(2).max(40).optional() }).strict(),
-    describe: (a) => `Add ${a.name}: ${amt(a.owed)} owed, paid back ${amt(a.payment)} on day ${a.day} of each month (${Math.ceil(a.owed / a.payment - 0.01)} payments). It shows on Debt, the calendar and the forecast, and payments with "${a.match ?? a.name}" in their name count toward it.` }),
+    args: z.object({ name, owed: money, payment: money, day: z.number().int().min(1).max(31), first: day.optional(), match: z.string().trim().min(2).max(40).optional() }).strict(),
+    describe: (a) => `Add ${a.name}: ${amt(a.owed)} owed, paid back ${amt(a.payment)} on day ${a.day} of each month${a.first ? ` from ${when(a.first)}` : ""} (${Math.ceil(a.owed / a.payment - 0.01)} payments). It shows on Debt, the calendar and the forecast, and payments with "${a.match ?? a.name}" in their name count toward it.` }),
   def({ id: "loan.edit", title: "Change a loan's payment", tier: "tap", ai: "run", page: "/debt",
     ui: ["LoanPayments.tsx accounts", "LoanPayments.tsx rpc:match_loan_payments", "DebtFields.tsx accounts", "DebtFields.tsx rpc:set_manual_owed"],
-    args: z.object({ loan: ref, payment: money.optional(), day: z.number().int().min(1).max(31).optional(), match: z.string().trim().min(2).max(40).optional(), apr: z.number().min(0).max(100).optional() }).strict(),
-    describe: (a) => `Change ${a.loan}: ${[a.payment != null && `${amt(a.payment)} a month`, a.day && `due day ${a.day}`, a.match && `payments named "${a.match}"`, a.apr != null && `APR ${a.apr}%`].filter(Boolean).join(", ")}.` }),
+    args: z.object({ loan: ref, payment: money.optional(), day: z.number().int().min(1).max(31).optional(), next: day.optional(), match: z.string().trim().min(2).max(40).optional(), apr: z.number().min(0).max(100).optional() }).strict(),
+    describe: (a) => `Change ${a.loan}: ${[a.payment != null && `${amt(a.payment)} a month`, a.day && `due day ${a.day}`, a.next && `next payment ${when(a.next)}`, a.match && `payments named "${a.match}"`, a.apr != null && `APR ${a.apr}%`].filter(Boolean).join(", ")}.` }),
   def({ id: "loan.link_payment", title: "Link a bank payment to a loan", tier: "tap", ai: "open", page: "/debt", ui: ["LoanPayments.tsx rpc:link_loan_payment"],
     args: z.object({}).strict(), describe: () => "Open Debt to link a payment by hand." }),
 

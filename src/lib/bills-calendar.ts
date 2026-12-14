@@ -7,7 +7,10 @@ export type CalStream = {
   ended_on?: string | null; // you said you cancelled it on this day: nothing from then on
   vouched?: boolean; // you set its schedule or next date: it hasn't stopped, whatever the bank last saw
 };
-export type CalLoan = { id: string; name: string; payment: number | null; pay_day: number | null; pay_match: string | null; owed: number; review?: "new" | "yes" | "no" };
+export type CalLoan = { id: string; name: string; payment: number | null; pay_day: number | null; pay_match: string | null; owed: number; review?: "new" | "yes" | "no";
+  next?: string | null; // the next payment still owed, when known (Affirm's emails, or typed): nothing before it
+  started?: boolean; // a payment has been made already (Affirm counts them), so this month's past day may be one
+};
 export type CalPlanned = { id: string; name: string; amount: number; income: boolean; day: number; active: boolean };
 // Money that already moved this month, bank convention (positive = out): how a hand-added item is seen as done early.
 export type CalSeen = { date: string; amount: number };
@@ -57,8 +60,14 @@ export const stale = (s: CalStream, today: string) => {
   return daysBetween(s.last_date, today) > p * 1.5;
 };
 
-// Dates of a stream inside one month. Monthly and yearly keep their day of the month; weekly ones step from a known date.
+// Dates of a stream inside one month, none between its last charge and its next date: a charge whose next date is
+// in February (yours, or the bank's) puts nothing in December or January.
 function datesIn(s: CalStream, month: string): string[] {
+  const next = s.next_date && (!s.last_date || s.next_date > s.last_date) ? s.next_date : null;
+  return everyDate(s, month).filter((x) => !next || x >= next || (!!s.last_date && x <= s.last_date));
+}
+// Monthly and yearly keep their day of the month; weekly ones step from a known date.
+function everyDate(s: CalStream, month: string): string[] {
   const anchor = s.next_date && (!s.last_date || s.next_date > s.last_date) ? s.next_date : s.last_date;
   if (!anchor) return [];
   const [y, m] = month.split("-").map(Number);
@@ -82,15 +91,24 @@ function datesIn(s: CalStream, month: string): string[] {
 
 // A hand-added loan's payments: on its due day each month until what's left is paid. This month's day already past
 // counts as made (its matched bank payment has already lowered what's owed).
+// A known next payment date that hasn't passed wins: payments start in its month, and this month's past day counts as
+// made only for a plan that's already being paid whose next payment is next month (a plan that starts in February
+// shows nothing in December or January).
 function loanDates(l: CalLoan, month: string, today: string): { date: string; last: boolean }[] {
   if (!l.pay_day || !l.payment || l.payment < 1 || l.owed < 1) return [];
   const [ty, tm] = today.split("-").map(Number);
+  const thisMonth = today.slice(0, 7);
   const thisDue = onDay(ty, tm, l.pay_day);
-  const firstOwed = thisDue >= today ? today.slice(0, 7) : shiftMonth(today.slice(0, 7), 1);
+  let firstOwed = thisDue >= today ? thisMonth : shiftMonth(thisMonth, 1);
+  let pastCounts = true;
+  if (l.next && /^\d{4}-\d{2}-\d{2}$/.test(l.next) && l.next >= today) {
+    firstOwed = l.next.slice(0, 7);
+    pastCounts = !!l.started && firstOwed === shiftMonth(thisMonth, 1);
+  }
   const left = Math.ceil(l.owed / l.payment - 0.01);
   const [y, m] = month.split("-").map(Number);
   const date = onDay(y, m, l.pay_day);
-  if (month < firstOwed) return month === today.slice(0, 7) ? [{ date, last: false }] : [];
+  if (month < firstOwed) return month === thisMonth && pastCounts && date < today ? [{ date, last: false }] : [];
   const n = (y - Number(firstOwed.slice(0, 4))) * 12 + m - Number(firstOwed.slice(5, 7)); // 0 = first one still owed
   return n < left ? [{ date, last: n === left - 1 }] : [];
 }

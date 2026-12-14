@@ -236,6 +236,9 @@ test("Affirm mail: plans fold onto hand-added loans, new plans get one, a second
     { name: "Affirm: Tea Shop", affirm_loan_id: "NEWP-0001", owed: 90, pay: 30, pay_day: 2, subtype: "bnpl", bal: 90 },
   ]);
   assert.equal((await q("select id from public.accounts where affirm_loan_id = 'QX7P-2LMA'")).rows[0].id, hand, "the existing loan, not a copy");
+  // Each loan keeps the date its next payment is due, not just the day, so nothing lands on the calendar before it.
+  assert.deepEqual((await q("select affirm_loan_id id, pay_next::text next from public.accounts where user_id = $1 and affirm_loan_id is not null order by 1", [userId])).rows,
+    [{ id: "NEWP-0001", next: "2027-02-02" }, { id: "QX7P-2LMA", next: "2027-02-10" }]);
   const plans = (await q("select loan_id, status, account_id is not null linked from public.affirm_plans where user_id = $1 order by loan_id", [userId])).rows;
   assert.deepEqual(plans, [{ loan_id: "DONE-0001", status: "paid", linked: false }, { loan_id: "NEWP-0001", status: "open", linked: true }, { loan_id: "QX7P-2LMA", status: "open", linked: true }]);
   assert.deepEqual(await run(), { plans_open: 2, plans_paid: 1, loans_linked: 0, loans_created: 0 }, "a second run adds nothing");
@@ -538,6 +541,33 @@ test("\"I owe someone $300, paying $50 a month\": a debt on Debt, six payments o
     const u = await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: done.log }) });
     assert.equal(u.status, 200, await u.clone().text());
     assert.equal((await q("select count(*)::int n from public.accounts where id = $1", [loan.id])).rows[0].n, 0);
+  } finally {
+    await q("delete from public.accounts where id = $1", [loan.id]);
+  }
+});
+
+test("a debt that starts later: nothing on the calendar before its first payment, then all six", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const start = monthOf(appToday());
+  const first = `${addMonths(start, 3)}-15`;
+  const r = await act({ action: "debt.add_personal", args: { name: "Juno Park", owed: 300, payment: 50, day: 15, first }, by: "ai" });
+  assert.equal(r.status, 200, await r.clone().text());
+  const done = await r.json();
+  const { rows: [loan] } = await q("select id, pay_next::text next from public.accounts where user_id = $1 and name = 'Juno Park'", [userId]);
+  try {
+    assert.equal(loan.next, first);
+    const months = [];
+    for (let i = 0; i < 11; i++) if (/Juno Park/.test(dayByDay(await page(`/calendar?m=${addMonths(start, i)}`)))) months.push(i);
+    assert.deepEqual(months, [3, 4, 5, 6, 7, 8], "six payments, starting the month you said");
+    // Moving the next payment a month later moves them all, and its day with it.
+    const e = await act({ action: "loan.edit", args: { loan: "Juno Park", next: `${addMonths(start, 4)}-02` } });
+    assert.equal(e.status, 200, await e.clone().text());
+    assert.deepEqual((await q("select pay_day, pay_next::text next from public.accounts where id = $1", [loan.id])).rows[0], { pay_day: 2, next: `${addMonths(start, 4)}-02` });
+    assert.ok(!/Juno Park/.test(dayByDay(await page(`/calendar?m=${addMonths(start, 3)}`))));
+    assert.match(dayByDay(await page(`/calendar?m=${addMonths(start, 4)}`)), /Juno Park/);
+    // Undo the add takes the whole debt back out.
+    const u = await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: done.log }) });
+    assert.equal(u.status, 200, await u.clone().text());
   } finally {
     await q("delete from public.accounts where id = $1", [loan.id]);
   }

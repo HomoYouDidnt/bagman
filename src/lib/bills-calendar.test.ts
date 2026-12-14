@@ -162,4 +162,48 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   // A change to a payment that isn't on the calendar (another date) changes nothing.
   assert.equal(billsCalendar([gym], [], "2026-12", today, [], [], [c({ on_date: "2026-12-19" })]).events[0].skipped, undefined);
 }
+// Plans that start later (Affirm says when the next payment is due) put nothing on the calendar before then, and
+// count in no total before then either. Names and amounts are made up.
+{
+  const today = "2026-12-14";
+  const L = (o: Partial<CalLoan>): CalLoan => ({ id: "x", name: "Affirm", payment: 50, pay_day: 1, pay_match: "affirm", owed: 150, review: "yes", ...o });
+  const loans: CalLoan[] = [
+    L({ id: "coat", name: "Affirm: Coat Shop", payment: 47.2, pay_day: 7, owed: 283.2, next: "2027-01-07", started: false }), // 6 from Jan 7
+    L({ id: "inn", name: "Affirm: Lakeside Inn", payment: 48.25, pay_day: 3, owed: 144.75, next: "2027-02-03", started: true }), // 3 from Feb 3 (paid ahead)
+    L({ id: "spa", name: "Affirm: Spa Day", payment: 49.78, pay_day: 1, owed: 398.24, next: "2027-02-01", started: true }), // 8 from Feb 1
+    L({ id: "lamp", name: "Affirm: Lamp", payment: 20, pay_day: 10, owed: 40, next: "2027-01-10", started: true }), // paid Dec 10, 2 left
+    L({ id: "desk", name: "Affirm: Desk", payment: 30, pay_day: 20, owed: 60, next: "2027-01-20", started: true }), // Dec 20 paid early
+    L({ id: "old", name: "Affirm: Old Mail", payment: 10, pay_day: 16, owed: 20, next: "2026-12-01", started: true }), // next date passed: day rules
+  ];
+  const on = (month: string) => billsCalendar([], loans, month, today).events.map((e) => `${e.date} ${e.name}${e.note ? " " + e.note : ""}`);
+  assert.deepEqual(on("2026-12"), ["2026-12-10 Affirm: Lamp", "2026-12-16 Affirm: Old Mail"], "December: only what's really due or paid");
+  assert.deepEqual(on("2027-01"), ["2027-01-07 Affirm: Coat Shop", "2027-01-10 Affirm: Lamp", "2027-01-16 Affirm: Old Mail last payment", "2027-01-20 Affirm: Desk"]);
+  assert.deepEqual(on("2027-02"), ["2027-02-01 Affirm: Spa Day", "2027-02-03 Affirm: Lakeside Inn", "2027-02-07 Affirm: Coat Shop", "2027-02-10 Affirm: Lamp last payment", "2027-02-20 Affirm: Desk last payment"]);
+  assert.ok(on("2027-04").includes("2027-04-03 Affirm: Lakeside Inn last payment"));
+  assert.ok(on("2027-06").includes("2027-06-07 Affirm: Coat Shop last payment"));
+  assert.ok(on("2027-09").includes("2027-09-01 Affirm: Spa Day last payment"));
+  assert.ok(!on("2027-07").some((x) => x.includes("Coat Shop")));
+  // The 60-day forecast from Dec 14 counts the Coat Shop's Jan 7 and Feb 7, the Inn's and the Spa's Feb payments,
+  // and nothing of theirs before.
+  const events = ["2026-12", "2027-01", "2027-02"].flatMap((m) => billsCalendar([], loans, m, today).events);
+  const plans = (n: string) => events.filter((e) => e.date > today && e.name === n).map((e) => e.date);
+  assert.deepEqual(plans("Affirm: Lakeside Inn"), ["2027-02-03"]);
+  assert.deepEqual(plans("Affirm: Spa Day"), ["2027-02-01"]);
+  assert.deepEqual(plans("Affirm: Coat Shop"), ["2027-01-07", "2027-02-07"]);
+  assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([], loans, "2026-12", today).events, today }).left,
+    1000 - 10, "left this month: only Old Mail's Dec 16 is still to pay");
+  // Waiting for review, it says when it starts.
+  const pend = billsCalendar([], [L({ id: "new", name: "Affirm: New", pay_day: 5, owed: 100, next: "2027-03-05", review: "new" })], "2026-12", today).pending;
+  assert.equal(pend[0].next, "2027-03-05");
+  // A repeating charge whose next date is months off (yours, or the bank's) shows nothing until then.
+  const later = s({ name: "Storage Unit", last_date: null, next_date: "2027-02-05", amount: 60 });
+  assert.equal(billsCalendar([later], [], "2026-12", today).events.length, 0);
+  assert.equal(billsCalendar([later], [], "2027-01", today).events.length, 0);
+  assert.deepEqual(billsCalendar([later], [], "2027-02", today).events.map((e) => e.date), ["2027-02-05"]);
+  // Last charged in October, next in February (a pause you set): nothing in December or January.
+  const paused = s({ name: "Gym Pause", last_date: "2026-10-05", next_date: "2027-02-05", vouched: true });
+  assert.equal(billsCalendar([paused], [], "2026-12", today).events.length, 0);
+  assert.equal(billsCalendar([paused], [], "2027-01", today).events.length, 0);
+  assert.equal(billsCalendar([paused], [], "2027-02", today).events.length, 1);
+}
 console.log("bills-calendar ok");

@@ -1,7 +1,7 @@
 {
   "name": "bagman-desktop",
   "productName": "Bagman",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "private": true,
   "description": "Bagman, the private money app, as a desktop app",
   "main": "main.cjs",

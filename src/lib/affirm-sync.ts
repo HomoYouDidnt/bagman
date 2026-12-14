@@ -140,6 +140,8 @@ function loanFields(p: Plan, today: string) {
     current_balance: p.remaining, owed_as_of: today,
     ...(p.per_payment != null ? { debt_payment: p.per_payment } : {}),
     ...(p.amount != null ? { original_amount: p.amount } : {}),
-    ...(p.next_due ? { pay_day: Number(p.next_due.slice(8, 10)) } : {}),
+    // The next payment's date, not just its day: a plan whose first payment is months away puts nothing on the
+    // calendar before it.
+    ...(p.next_due ? { pay_day: Number(p.next_due.slice(8, 10)), pay_next: p.next_due } : {}),
   };
 }

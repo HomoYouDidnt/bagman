@@ -204,7 +204,8 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     const made = (await ok(c.db.from("accounts").insert({ name: a.name, type: "loan", subtype: "other", current_balance: a.owed, manual: true }).select("id").single())) as { id: string };
     const undo: Step[] = [{ op: "delete", table: "accounts", id: made.id }];
     try {
-      await ok(c.db.from("accounts").update({ pay_match: (a.match ?? a.name).slice(0, 40), pay_amount: a.payment, pay_day: a.day, debt_payment: a.payment, original_amount: a.owed, cal_review: "yes" }).eq("id", made.id));
+      await ok(c.db.from("accounts").update({ pay_match: (a.match ?? a.name).slice(0, 40), pay_amount: a.payment, pay_day: a.day, debt_payment: a.payment, original_amount: a.owed, cal_review: "yes",
+        ...(a.first ? { pay_next: a.first } : {}) }).eq("id", made.id));
       // "Still owed" as of today: only payments from here on count toward it.
       await ok(c.db.rpc("set_manual_owed", { account: made.id, owed: a.owed }));
       await c.db.rpc("match_loan_payments");
@@ -212,11 +213,12 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
       await c.db.from("accounts").delete().eq("id", made.id);
       throw e;
     }
-    return { summary: `Added ${a.name}: ${money(a.owed)} owed, ${money(a.payment)} a month on day ${a.day}.`, undo };
+    return { summary: `Added ${a.name}: ${money(a.owed)} owed, ${money(a.payment)} a month on day ${a.day}${a.first ? `, starting ${a.first}` : ""}.`, undo };
   },
   "loan.edit": async (c, a) => {
     const l = await account(c, a.loan, (x) => x.manual && x.type === "loan", "loan");
-    const set = Object.fromEntries(Object.entries({ pay_amount: a.payment, debt_payment: a.payment, pay_day: a.day, pay_match: a.match, apr: a.apr }).filter(([, v]) => v !== undefined));
+    // A new next date brings its day of the month with it, unless you gave the day too.
+    const set = Object.fromEntries(Object.entries({ pay_amount: a.payment, debt_payment: a.payment, pay_day: a.day ?? (a.next ? Number(a.next.slice(8, 10)) : undefined), pay_next: a.next, pay_match: a.match, apr: a.apr }).filter(([, v]) => v !== undefined));
     if (!Object.keys(set).length) throw new Refused("Say what to change.");
     const before = (await ok(c.db.from("accounts").select(Object.keys(set).join(", ")).eq("id", l.id).single())) as unknown as Record<string, unknown>;
     const undo = [await upd(c, "accounts", l.id, set, before)];
