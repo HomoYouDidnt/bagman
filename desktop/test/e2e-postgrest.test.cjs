@@ -433,3 +433,95 @@ test("splits, learned rules and bank-link alerts work through PostgREST and the 
     await q("delete from public.transactions where id = any($1)", [[order, ...bakery]]);
   }
 });
+
+test("the setup assistant: reopens later, explains pasted keys without saving them, and practice money is flagged everywhere", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const open = (path) => fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar }, redirect: "manual" });
+  const old = await open("/go-live");
+  assert.match(String(old.headers.get("location")), /\/welcome\?step=keys$/, "the old real-bank page sends people to the assistant");
+  const keys = await open("/welcome?step=keys");
+  assert.equal(keys.status, 200, logs.filter((l) => !/schema cache/.test(l)).slice(-15).join("\n"));
+  assert.match(await keys.text(), /Make a free Plaid account/);
+  assert.match(await (await open("/welcome?step=money")).text(), /Check your pay and bills/);
+  assert.match(await (await open("/welcome?step=start")).text(), /Connect my real bank[^]*Recommended[^]*Try it with practice money[^]*Enter it myself/);
+  const done = await open("/welcome");
+  assert.ok([302, 303, 307].includes(done.status), "someone who finished setup isn't sent back through it");
+  assert.match(await (await open("/settings?group=appearance")).text(), /Open the setup guide/);
+
+  const send = (body) => fetch(`${svc.siteUrl}/api/setup/plaid-keys`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl, "content-type": "application/json" }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const twice = await send({ clientId: "6ad8eeec19d0000000000000", secret: "6ad8eeec19d0000000000000" });
+  assert.equal(twice.body.ok, false);
+  assert.match(twice.body.message, /same key went in both boxes/);
+  const short = await send({ clientId: " 6ad8eeec19d0000000000000\n", secret: "abc" });
+  assert.match(short.body.message, /30 letters and numbers/, "pasted spaces are tidied, then the secret's shape is checked before Plaid is asked");
+  const keyFile = join(dir, ".env.local");
+  assert.ok(!existsSync(keyFile) || !/PLAID_SECRET=/.test(require("node:fs").readFileSync(keyFile, "utf8")), "keys that fail are never saved");
+  const foreign = await fetch(`${svc.siteUrl}/api/setup/plaid-keys`, { method: "POST", headers: { cookie: jar, origin: "http://evil.test", "content-type": "application/json" }, body: "{}" });
+  assert.equal(foreign.status, 403, "another site can't post keys");
+
+  const demo = await fetch(`${svc.siteUrl}/api/demo-bank`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl } });
+  assert.equal(demo.status, 200, await demo.clone().text());
+  try {
+    for (const path of ["/", "/calendar", "/transactions"]) {
+      const body = await (await open(path)).text();
+      assert.match(body, /Practice money is mixed in with your real accounts/, `${path} flags practice money beside the hand-added account`);
+    }
+    const home = await (await open("/")).text();
+    assert.match(home, /Finish setting up/);
+    assert.match(home, /Clear the practice bank/);
+    assert.doesNotMatch(home, /Press sync in a minute/);
+    const links = await (await fetch(`${svc.siteUrl}/api/plaid/links`, { headers: { cookie: jar } })).json();
+    assert.deepEqual({ live: links.live, used: links.used }, { live: false, used: 0 }, "practice money never counts against Plaid's 10 free links");
+    const logged = await q("select count(*)::int n from public.plaid_link_log where user_id = $1", [userId]);
+    assert.equal(logged.rows[0].n, 0, "the made-up bank isn't a Plaid link, so the link log has nothing for it");
+  } finally {
+    await q("delete from public.plaid_items where plaid_item_id = $1", [`demo:${userId}`]);
+  }
+  assert.doesNotMatch(await (await open("/")).text(), /practice money/i, "the banner goes once practice money is cleared");
+});
+
+test("the 60-day forecast: on Calendar always, on Home only when checking would run short", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const open = async (path) => (await (await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar } })).text()).replace(/<!-- -->/g, "");
+  const cal = await open("/calendar");
+  assert.match(cal, /Next 60 days in checking/);
+  assert.match(cal, /Lowest point|runs short/);
+  assert.doesNotMatch(await open("/"), /Checking runs short/, "no warning while the money lasts");
+  // A planned $90,000 bill every month on the 28th (synthetic): the forecast runs short, and Home says when.
+  const { rows: [p] } = await q("insert into public.planned (user_id, name, amount, income, day, active) values ($1, 'Sample big bill', 90000, false, 28, true) returning id", [userId]);
+  try {
+    const home = await open("/");
+    assert.match(home, /Checking runs short on [A-Z][a-z]{2} \d+, about \$\d/);
+    assert.match(await open("/calendar"), /Checking runs short on/);
+  } finally {
+    await q("delete from public.planned where id = $1", [p.id]);
+  }
+});
+
+test("transactions export as a spreadsheet-safe CSV, and hide amounts masks every figure on the pages", { skip: !ready }, async () => {
+  const r = await fetch(`${svc.siteUrl}/api/transactions/export`, { headers: { cookie: jar } });
+  assert.equal(r.status, 200);
+  assert.match(String(r.headers.get("content-type")), /text\/csv/);
+  assert.match(String(r.headers.get("content-disposition")), /attachment; filename="bagman-transactions-\d{4}-\d{2}-\d{2}\.csv"/);
+  const csv = await r.text();
+  const lines = csv.replace(/^﻿/, "").trim().split("\r\n");
+  assert.equal(lines[0], "Date,Description,Amount,Currency,Category,Account,Pending,Note,Tags");
+  assert.ok(lines.length > 1, csv);
+  assert.ok(lines.slice(1).some((l) => /,-\d+(\.\d+)?,USD,/.test(l)), "money out is negative, in the home currency");
+  assert.ok(lines.slice(1).some((l) => /Test checking/.test(l)), "rows name their account");
+  const none = await fetch(`${svc.siteUrl}/api/transactions/export`, { redirect: "manual" });
+  assert.doesNotMatch(String(none.headers.get("content-type")), /csv/, `no download without a sign-in (${none.status})`);
+  const filtered = await (await fetch(`${svc.siteUrl}/api/transactions/export?q=zzzz-no-such-charge`, { headers: { cookie: jar } })).text();
+  assert.equal(filtered.replace(/^﻿/, "").trim().split("\r\n").length, 1, "the list's filters apply to the download");
+  assert.match(await (await fetch(`${svc.siteUrl}/transactions`, { headers: { cookie: jar } })).text(), /api\/transactions\/export/);
+
+  const hidden = `${jar}; hide_amounts=1`;
+  for (const path of ["/", "/calendar", "/transactions", "/accounts", "/debt"]) {
+    const body = (await (await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: hidden } })).text()).replace(/<!-- -->/g, "");
+    assert.match(body, /\$•••/, `${path} shows masked amounts`);
+    assert.doesNotMatch(body, /\$\d[\d,]*\.\d\d|\$\d{1,3}(,\d{3})+/, `${path} shows no dollar figure`);
+  }
+  const shown = (await (await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } })).text()).replace(/<!-- -->/g, "");
+  assert.match(shown, /\$\d[\d,]*/, "switched off, the numbers come back");
+  assert.doesNotMatch(shown, /\$•••/, "and nothing stays masked");
+});

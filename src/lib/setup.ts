@@ -1,4 +1,5 @@
 import "server-only";
+import type { Try } from "@/lib/plaid-keys";
 // Types are imported by the client checklist; everything else here runs on the server only.
 import { Configuration, PlaidApi, PlaidEnvironments } from "plaid";
 import * as llmConfig from "@/lib/llm/config";
@@ -56,6 +57,25 @@ export async function checkPlaid(env: Record<string, string | undefined>) {
   }
 }
 
+// Asks Plaid with these keys in Production and in Sandbox, so the assistant can say which secret was pasted.
+// Only the error code is kept; keys never reach a log.
+export async function tryPlaid(clientId: string, secret: string, mode: "production" | "sandbox"): Promise<Try> {
+  const client = new PlaidApi(new Configuration({ basePath: PlaidEnvironments[mode], baseOptions: { timeout: 15000, headers: { "PLAID-CLIENT-ID": clientId, "PLAID-SECRET": secret } } }));
+  try {
+    await client.institutionsGet({ count: 1, offset: 0, country_codes: ["US" as never] });
+    return { ok: true };
+  } catch (e) {
+    const err = e as { response?: { data?: { error_code?: string } } };
+    if (!err.response) return { ok: false, code: null, offline: true };
+    return { ok: false, code: err.response.data?.error_code ?? null };
+  }
+}
+
+export async function detectPlaid(clientId: string, secret: string) {
+  const [prod, sandbox] = await Promise.all([tryPlaid(clientId, secret, "production"), tryPlaid(clientId, secret, "sandbox")]);
+  return { prod, sandbox };
+}
+
 export async function checkAkahu(env: Record<string, string | undefined>) {
   const tok = akahuTokens(env);
   if (!tok) return null;
@@ -86,7 +106,7 @@ export async function setupStatus(signedIn: boolean): Promise<SetupStatus> {
     note: bank?.message,
     steps: [
       ["Make a free account at ", { href: "https://dashboard.plaid.com/signup", label: "plaid.com" }, ", then open ", { href: "https://dashboard.plaid.com/developers/keys", label: "Developers → Keys" }, "."],
-      ["Copy the client ID and the Sandbox secret. Paste them below and press Save."],
+      ["Copy the client ID and a secret: Production for your real banks, Sandbox for pretend ones. Paste them below and press Save."],
     ],
     fields: fields(env, ["PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV"], { PLAID_ENV: { options: ["sandbox", "production"] } }),
   };

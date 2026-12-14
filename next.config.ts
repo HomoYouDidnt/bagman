@@ -9,6 +9,8 @@ const nextConfig: NextConfig = {
   // Keep pages you visited for 3 min, so going back or switching tabs is instant. Every edit calls router.refresh(),
   // which drops the cache, so changes still show at once.
   experimental: { staleTimes: { dynamic: 180 } },
+  // The old "Use your real bank" page: the setup assistant's key step does it now.
+  redirects: async () => [{ source: "/go-live", destination: "/welcome?step=keys", permanent: false }],
 };
 
 export default nextConfig;

@@ -24,7 +24,7 @@ import { ImportStatement } from "@/components/ImportStatement";
 import { Modal } from "@/components/Modal";
 import { useMoney } from "@/components/Money";
 import { FeedConnect } from "@/components/FeedConnect";
-import { linkedText, TestModeNote, useAkahu, useLinkBank } from "@/components/PlaidButtons";
+import { LinkCountNote, linkedText, TestModeNote, useAkahu, useLinkBank, useLinkCount } from "@/components/PlaidButtons";
 import { toast } from "@/components/Toast";
 import type { AddChoices } from "@/lib/providers";
 import { createClient } from "@/utils/supabase/client";
@@ -202,16 +202,18 @@ function AddAsset() {
 }
 
 export function AddAccounts({ choices, accounts, locale, currency, country }: { choices: AddChoices; accounts: Acct[]; locale: string; currency: string; country: string }) {
+  const count = useLinkCount();
   // One link at a time, so every button shares one hook and one status card.
   const link = useLinkBank(undefined, { quiet: true });
   return (
     <div className="space-y-4">
       <LinkStatus link={link} />
       {choices.bank === "plaid" && <Search link={link} />}
+      {choices.bank === "plaid" && <LinkCountNote count={count} className="px-1" />}
       {choices.feeds.map((f) => <FeedConnect key={f} id={f} country={country} />)}
       <div className="grid grid-cols-1 @xl:grid-cols-2 gap-4">
         {choices.bank === "plaid" && <PlaidCard link={link} />}
-        {choices.plaidMissing && <Card icons={[BankIcon, CreditCardIcon, WalletIcon]} title="Link a bank or card" body="Add your free Plaid keys in Setup first. It takes about 2 minutes." onClick={() => window.location.assign("/setup")} />}
+        {choices.plaidMissing && <Card icons={[BankIcon, CreditCardIcon, WalletIcon]} title="Link a bank or card" body="Bagman walks you through a free Plaid account first. It takes a few minutes." onClick={() => window.location.assign("/welcome?step=keys")} />}
         {(choices.bank === "akahu" || choices.alsoAkahu) && <AkahuCard />}
         {choices.investments && <InvestCard link={link} />}
         <ImportStatement accounts={accounts} locale={locale} currency={currency} trigger={(open) => (

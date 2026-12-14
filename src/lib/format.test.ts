@@ -58,3 +58,15 @@ assert.equal(dateLabel("2026-10-23T01:30:00.000Z", { month: "short", day: "numer
 assert.equal(dateLabel("2026-10-23", { month: "short", day: "numeric" }, chi), "Oct 23");
 assert.equal(dateLabel(new Date("2026-10-23T00:00:00Z"), { month: "short", day: "numeric" }, chi), "Oct 23");
 console.log("dateLabel: ok");
+
+// The hide-amounts switch: every amount prints as the currency and dots, nothing of the number.
+{
+  const { money: m, money0: m0, signed: sg } = await import("./format.ts");
+  const hidden = { currency: "USD", locale: "en-US", hide: true };
+  assert.equal(m(1234.56, null, hidden), "$•••");
+  assert.equal(m0(-98765, null, hidden), "$•••");
+  assert.equal(m(5, "EUR", { currency: "EUR", locale: "de-DE", hide: true }), "••• €");
+  assert.equal(sg(-20, null, hidden), "+$•••");
+  assert.equal(m(1234.5, null, { currency: "USD", locale: "en-US" }), "$1,234.50");
+  console.log("hide amounts ok");
+}

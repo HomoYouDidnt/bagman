@@ -176,6 +176,17 @@ export async function getMail(f: Fetch, token: string, id: string): Promise<Mail
   return toMail(await api<{ id: string; payload?: Part }>(f, token, `/messages/${id}?format=full`));
 }
 
+/**
+ * Reads each message, four at a time, and hands it on in order. The pacing above keeps a long first read (three years
+ * of Affirm mail) under Google's per-minute limit however many messages there are.
+ */
+export async function readEach(f: Fetch, token: string, ids: string[], each: (m: Mail) => void | Promise<void>, wide = 4) {
+  for (let i = 0; i < ids.length; i += wide) {
+    const mails = await Promise.all(ids.slice(i, i + wide).map((id) => getMail(f, token, id)));
+    for (const m of mails) await each(m);
+  }
+}
+
 export type Attachment = { id: string; name: string; size: number };
 export type FullMail = Mail & { html: string | null; pdfs: Attachment[] };
 function pdfParts(p: Part, out: Attachment[] = []): Attachment[] {

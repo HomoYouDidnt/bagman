@@ -12,6 +12,8 @@ import { CountryField } from "@/components/CountryPicker";
 import { Dropdown } from "@/components/Dropdown";
 import { Modal } from "@/components/Modal";
 import { ThemeToggle } from "@/components/Nav";
+import { SimpleSwitch } from "@/components/SimpleSwitch";
+import { HideAmounts } from "@/components/HideAmounts";
 import { SignOut } from "@/components/SignOut";
 import { countryOf } from "@/lib/countries";
 import { bandLabel, creditOf, monthText } from "@/lib/credit";
@@ -44,7 +46,7 @@ const groupOf = (s: Section): Group => PLACE[s.id] ?? (/bank/i.test(`${s.title} 
 const SERVER: Group[] = ["banks", "database", "referrals", "advanced"];
 const attention = (s: Section) => s.status === "error" || (s.status === "todo" && s.kind !== "more");
 
-export function Settings({ signedIn, local, folder, repo, email, profile, mode, testItems, message, aiMode, initialGroup }: { signedIn: boolean; local: boolean; folder: string; repo: string | null; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
+export function Settings({ signedIn, local, folder, repo, email, profile, mode, testItems, message, aiMode, initialGroup, simple = true, hidden = false }: { simple?: boolean; hidden?: boolean; signedIn: boolean; local: boolean; folder: string; repo: string | null; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
   const [group, setGroup] = useState<Group>(NAV.some((n) => n.id === initialGroup) ? (initialGroup as Group) : "profile");
   const [data, setData] = useState<SetupStatus | null>(null);
   const [failed, setFailed] = useState(false);
@@ -124,6 +126,21 @@ export function Settings({ signedIn, local, folder, repo, email, profile, mode, 
         {group === "appearance" && (
           <Card title="Theme" what="System follows your device. Saved in this browser.">
             <ThemeToggle />
+          </Card>
+        )}
+        {group === "appearance" && (
+          <Card title="Menus">
+            <SimpleSwitch simple={simple} />
+          </Card>
+        )}
+        {group === "appearance" && (
+          <Card title="Hide amounts" what="Every amount shows as dots, for a call or a shared screen. The eye at the top of every page does the same. Exports still have the real numbers.">
+            <HideAmounts hidden={hidden} label />
+          </Card>
+        )}
+        {group === "appearance" && (
+          <Card title="Setup guide" what="The steps from when you started: your real bank, Plaid keys, pay and bills, and goals. Going through it again changes nothing until you save a step.">
+            <Link href="/welcome?step=start" className="btn inline-block">Open the setup guide</Link>
           </Card>
         )}
         {group === "improve" && <UpdatesCard />}
@@ -478,7 +495,7 @@ function PlaidCard({ s, data, signedIn, reload, initialMode, testItems }: { s: S
           <Segmented label="Bank mode" value={want} onChange={(v) => setWant(v as Mode)} options={[{ value: "sandbox", label: "Test banks" }, { value: "production", label: "Real banks" }]} />
         </div>
         <p className="text-sm text-muted">
-          {live ? "Plaid connects to your real bank accounts." : <>Plaid only shows made-up test banks. Nothing here touches a real account. <Link href="/go-live" className="text-ink underline underline-offset-2">Step by step to real banks</Link></>}
+          {live ? "Plaid connects to your real bank accounts." : <>Plaid only shows made-up test banks. Nothing here touches a real account. <Link href="/welcome?step=keys" className="text-ink underline underline-offset-2">Step by step to real banks</Link></>}
         </p>
         
       </div>

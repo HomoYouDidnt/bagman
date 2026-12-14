@@ -536,9 +536,10 @@ ipcMain.handle("desktop:update-restart", async (e) => {
 // Test runs only: screenshots of a few pages, then quit.
 async function smokeShots(dir) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  await new Promise((r) => win.webContents.once("did-finish-load", r));
+  // A page that sends a new person on to the setup assistant never finishes its first load, so neither wait is endless.
+  await Promise.race([new Promise((r) => win.webContents.once("did-finish-load", r)), wait(15000)]);
   for (const path of ["/", "/calendar", "/debt", "/settings"]) {
-    await win.loadURL(`${services.siteUrl}${path}`);
+    await Promise.race([win.loadURL(`${services.siteUrl}${path}`).catch(() => {}), wait(15000)]);
     await wait(2500);
     const img = await win.webContents.capturePage();
     writeFileSync(join(dir, `${path === "/" ? "home" : path.slice(1)}.png`), img.toPNG());

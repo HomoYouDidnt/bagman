@@ -46,7 +46,7 @@ export function RemoveTest({ items, intro }: { items: { id: string; name: string
 
 // Everything that came from Plaid's test banks, in one go: the connections (their accounts and transactions go with
 // them), then what was worked out from them (/api/start-fresh). One action, because the page refreshes once the
-// connections are gone and a second button would vanish with them. Used by Settings and the go-live steps.
+// connections are gone and a second button would vanish with them. Used by Settings and the setup assistant.
 export function ClearTestData({ items }: { items: { id: string; name: string }[] }) {
   const router = useRouter();
   const [budgets, setBudgets] = useState(false);

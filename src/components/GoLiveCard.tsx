@@ -1,19 +1,10 @@
 import Link from "next/link";
 import { duplicateItems } from "@/lib/links";
-import { addChoices } from "@/lib/providers";
-import { currentEnv, supabaseReady } from "@/lib/setup";
+import { supabaseReady } from "@/lib/setup";
 import { createAdminClient } from "@/utils/supabase/admin";
 
-// Home: on Plaid's test banks, the way to real ones; on real banks with test connections still there, the way to clear them.
-export async function GoLiveCard({ country, userId }: { country?: string | null; userId?: string }) {
-  if (addChoices(country).sandbox) {
-    return (
-      <Link href="/go-live" className="card-link px-5 py-3.5 flex items-center justify-between gap-3">
-        <span className="min-w-0 truncate">You&apos;re looking at test data</span>
-        <span className="text-sm shrink-0 underline underline-offset-4">Use your real bank</span>
-      </Link>
-    );
-  }
+// Home: a bank linked twice. Practice money has its own banner on every page (PracticeBanner).
+export async function GoLiveCard({ userId }: { userId?: string }) {
   if (!userId || !supabaseReady()) return null;
   // A bank linked twice doubles every transaction: say so first.
   const { data: items } = await createAdminClient().from("plaid_items").select("id, institution_id, institution_name, created_at, accounts(mask, type)").eq("user_id", userId);
@@ -28,14 +19,5 @@ export async function GoLiveCard({ country, userId }: { country?: string | null;
       </section>
     );
   }
-  if (currentEnv().PLAID_ENV !== "production") return null;
-  const { count } = await createAdminClient().from("plaid_items").select("id", { count: "exact", head: true }).eq("user_id", userId).like("access_token", "access-sandbox-%");
-  if (!count) return null;
-  return (
-    <section className="card p-6 space-y-3">
-      <div className="card-title">Test data is still mixed in</div>
-      <p className="text-sm text-muted">{count === 1 ? "A test bank from before" : `${count} test banks from before`} still {count === 1 ? "sits" : "sit"} next to your real money, and every total here counts {count === 1 ? "it" : "them"}.</p>
-      <Link href="/settings#banks" className="btn-primary inline-block">Delete test data</Link>
-    </section>
-  );
+  return null;
 }

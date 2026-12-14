@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { isPlaceholder, validate, writeEnvLocal } from "@/lib/envfile";
+import { desktopOn } from "@/lib/desktop";
 import { checkAkahu, checkPlaid, currentEnv, hasUsers, setupAccess, writeGate } from "@/lib/setup";
 
-// Saves keys typed on /setup into .env.local, then tests them. Values are never echoed back or logged.
+// Saves keys typed on /setup into .env.local (Bagman's key file), then tests them. Values are never echoed back or logged.
 export async function POST(req: Request) {
   const { signedIn } = await setupAccess();
   const refused = await writeGate(req);
@@ -26,5 +27,5 @@ export async function POST(req: Request) {
   const checks: Record<string, { ok: boolean; message: string } | null> = {};
   if (touched("PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV")) checks.plaid = await checkPlaid(env);
   if (touched("AKAHU_APP_TOKEN", "AKAHU_USER_TOKEN")) checks.akahu = await checkAkahu(env);
-  return NextResponse.json({ saved: Object.keys(clean), checks, restart: process.env.NODE_ENV === "production" });
+  return NextResponse.json({ saved: Object.keys(clean), checks, restart: process.env.NODE_ENV === "production" && !desktopOn() });
 }

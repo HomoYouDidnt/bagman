@@ -1,0 +1,81 @@
+# Bagman on a real Windows computer (GitHub's Windows runner): every test, then the built app started the way a person
+# starts it. Runs on each push to main, and from the release workflow on the exact zip about to be published.
+# No secrets: everything here uses made-up data.
+name: Windows check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-artifact:
+        description: "The release workflow's built files, to test the zip that ships instead of a fresh build"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: |
+          npm ci --no-audit --no-fund
+          cd desktop && npm ci --no-audit --no-fund
+          test -d node_modules/@embedded-postgres/windows-x64 || { echo "Windows Postgres didn't install"; exit 1; }
+
+      - name: PostgREST for Windows (official release, hash checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pgrst.zip" https://github.com/PostgREST/postgrest/releases/download/v14.18/postgrest-v14.18-windows-x86-64.zip
+          echo "f24ca175b34d1ec0f3fc6d4c778f279f70577f6b3784b19aaa321e22bc3959b9  $RUNNER_TEMP/pgrst.zip" | sha256sum -c -
+          7z e "$RUNNER_TEMP/pgrst.zip" postgrest.exe -o"desktop/vendor/postgrest" -y > /dev/null
+          test -f desktop/vendor/postgrest/postgrest.exe
+
+      - name: Library tests (sums, setup steps, forecast, CSV, a 300-email Gmail first read)
+        run: |
+          for f in $(find src -name "*.test.ts"); do node --no-warnings "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }; done
+
+      - name: Build Bagman's server
+        run: cd desktop && npm run prepare-app
+
+      - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
+        run: cd desktop && npm test
+
+      - name: Full app test against Windows PostgREST
+        run: cd desktop && BAGMAN_TEST_POSTGREST="$PWD/vendor/postgrest" node --test test/e2e-postgrest.test.cjs
+
+      - name: The zip that ships
+        if: ${{ inputs.release-artifact }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.release-artifact }}
+          path: ${{ runner.temp }}/release
+
+      - name: Unpack it, or build one here
+        run: |
+          if [ -d "$RUNNER_TEMP/release" ]; then
+            zip=$(ls "$RUNNER_TEMP"/release/Bagman-*-win.zip)
+            7z x "$zip" -o"$RUNNER_TEMP/bagman" -y > /dev/null
+            echo "BAGMAN_APP=$RUNNER_TEMP/bagman" >> "$GITHUB_ENV"
+          else
+            cd desktop && npx electron-builder --win --dir
+            echo "BAGMAN_APP=$PWD/dist/win-unpacked" >> "$GITHUB_ENV"
+          fi
+
+      - name: Start-up test (fresh install, setup page, second copy, clean quit)
+        run: node desktop/test/windows/start-up.mjs "$BAGMAN_APP"

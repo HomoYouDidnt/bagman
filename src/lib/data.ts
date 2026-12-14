@@ -73,13 +73,16 @@ export const getUser = cache(async () => {
   const [{ data }, , tz] = await Promise.all([supabase.auth.getClaims(), ensureRates(createAdminClient()), userTz()]);
   const c = data?.claims;
   const user = c?.sub ? ({ id: c.sub, email: c.email, user_metadata: c.user_metadata ?? {}, app_metadata: {}, aud: "authenticated", created_at: "" } as User) : null;
-  fmtBox().f = { ...fmtFor(user?.user_metadata?.profile), tz };
+  fmtBox().f = { ...fmtFor(user?.user_metadata?.profile), tz, hide: await amountsHidden() };
   return { supabase, user };
 });
 
 // The browser's time zone (tz cookie, set by TimeZoneCookie in Nav.tsx). "Today" on the server is the user's today.
 export const userTz = cache(async () => (await cookies()).get("tz")?.value);
 export const today = cache(async () => dayIn(await userTz()));
+// The hide-amounts switch (HideAmounts.tsx): a cookie on this computer, so it holds across pages and restarts.
+export const HIDE_COOKIE = "hide_amounts";
+export const amountsHidden = cache(async () => (await cookies()).get(HIDE_COOKIE)?.value === "1");
 
 type Page = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>;
 // PostgREST returns at most 1000 rows per request; this asks page by page until a short one. The query needs a stable order.

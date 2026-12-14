@@ -7,7 +7,8 @@ import { HoldingFee } from "@/components/HoldingFee";
 import { CardArt } from "@/components/CardArt";
 import { Merchant } from "@/components/Merchant";
 import { ownedCards } from "@/lib/cards";
-import { ConnectionActions, SyncButton } from "@/components/PlaidButtons";
+import { ConnectionActions, LinkCountNote, SyncButton } from "@/components/PlaidButtons";
+import { linkCount } from "@/lib/link-count";
 import { getUser } from "@/lib/data";
 import { money, money0, plural } from "@/lib/format";
 
@@ -62,6 +63,7 @@ export default async function Accounts() {
     supabase.from("accounts").select("id, name, custom_name, mask, type, subtype, current_balance:balance, currency, home:home_balance, included").eq("manual", true).eq("user_id", user!.id),
   ]);
   const items = (data ?? []) as unknown as Item[];
+  const links = await linkCount(supabase);
   // What's wrong with each connection, in the same words as the banner and the tray (link-health.ts).
   const issueOf = new Map(linkHealth(items as unknown as LinkRow[], Date.now()).map((i) => [i.id, i]));
   // How far back each bank's transactions go, so a short history doesn't read as a strange month.
@@ -163,6 +165,7 @@ export default async function Accounts() {
       {!!items.length && (
         <div className="space-y-3">
           <div id="connections" className="section-label px-1 scroll-mt-6">Connections</div>
+          <LinkCountNote count={links} className="px-1" />
           <section className="card overflow-hidden">
             {items.map((item) => (
               <div key={item.id} className="flex flex-wrap items-center gap-4 px-6 py-4 border-b border-line last:border-0">
@@ -178,7 +181,7 @@ export default async function Accounts() {
                       : `${holds(item.accounts) ? `${holds(item.accounts)} · ` : ""}${plural(item.accounts.length, "account")}${since.get(item.id) ? ` · history from ${new Date(`${since.get(item.id)}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}` : ""} · synced ${item.last_synced_at ? ago(item.last_synced_at) : "never"}`}
                   </div>
                 </div>
-                <ConnectionActions itemId={item.id} broken={!!issueOf.get(item.id)?.fix} name={item.institution_name ?? "this bank"} />
+                <ConnectionActions itemId={item.id} broken={!!issueOf.get(item.id)?.fix} name={item.institution_name ?? "this bank"} live={links.live && (item.provider ?? "plaid") === "plaid"} />
               </div>
             ))}
           </section>

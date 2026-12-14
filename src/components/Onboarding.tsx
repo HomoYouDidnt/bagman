@@ -3,13 +3,20 @@
 import { Check } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Welcome } from "@/components/CountryPicker";
 import { GoalPicker, type DraftPlan } from "@/components/GoalPicker";
 import { DemoBankButton } from "@/components/DemoBank";
 import { FeedConnect } from "@/components/FeedConnect";
 import { Logo } from "@/components/Logo";
-import { linkedText, useAkahu, useLinkBank } from "@/components/PlaidButtons";
+import { LinkCountNote, linkedText, useAkahu, useLinkBank, useLinkCount } from "@/components/PlaidButtons";
+import { ClearTestData } from "@/components/ClearTestData";
+import { ImportStatement } from "@/components/ImportStatement";
+import { PayFound } from "@/components/PayFound";
+import { CalendarReview } from "@/components/CalendarReview";
+import type { CalPending } from "@/lib/bills-calendar";
+import type { PayFoundProps } from "@/lib/setup-progress";
+import { WELCOME_STEPS, type WelcomeStep } from "@/lib/setup-steps";
 import type { Profile } from "@/components/ProfileForm";
 import { validGoalPlan, type GoalPlan } from "@/lib/advice";
 import type { Fact } from "@/lib/first-fact";
@@ -18,12 +25,13 @@ import { countryOf } from "@/lib/countries";
 import type { AddChoices } from "@/lib/providers";
 import { createClient, updateMeta } from "@/utils/supabase/client";
 
-// The first run, about a minute: country, bank, goals, then one fact from their data. Pay comes from their deposits and
-// debts from linked accounts; Home asks about pay only if no paycheck shows up.
+// The setup assistant, the one place Bagman is set up: country, how to start (real bank, practice money or by hand),
+// Plaid keys when the real path needs them, the bank, a check of pay and bills, goals, then one fact from their data.
 // The step is saved in profile.onboarding before it shows, so leaving halfway resumes there (the app layout sends
 // them back to /welcome). Every step can be skipped. "done" (or no value, for accounts made before this) = finished.
-const STEPS = ["country", "bank", "goal", "result"] as const;
-export type Step = (typeof STEPS)[number];
+// Reopened from Settings or Home (/welcome?step=...), it saves no step, so leaving changes nothing.
+const STEPS = WELCOME_STEPS;
+export type Step = WelcomeStep;
 
 type Info = {
   status: "none" | "importing" | "thin" | "ready";
@@ -44,8 +52,9 @@ const Skip = ({ onClick, label = "Skip for now" }: { onClick: () => void; label?
   <button type="button" onClick={onClick} className="text-sm text-muted underline underline-offset-4 hover:text-ink">{label}</button>
 );
 
-function BankStep({ choices, country, info, next, reload }: { choices: AddChoices; country: string; info: Info | null; next: () => void; reload: () => void }) {
+function BankStep({ choices, country, info, next, reload, live, practice }: { choices: AddChoices; country: string; info: Info | null; next: () => void; reload: () => void; live: boolean; practice: { id: string; name: string }[] }) {
   const link = useLinkBank(undefined, { quiet: true });
+  const count = useLinkCount();
   const akahu = useAkahu();
   const busy = link.busy || akahu.busy;
   // A link just finished: count what it brought in.
@@ -65,6 +74,19 @@ function BankStep({ choices, country, info, next, reload }: { choices: AddChoice
   return (
     <div className="space-y-5">
       <Head title="Link your bank" body="Bagman reads your transactions through a secure link to find where your money goes. It can't move money." />
+      {live && practice.length > 0 && (
+        <div className="rounded-xl border border-line p-4 space-y-3">
+          <p className="text-sm">Clear the practice money first, so it doesn&apos;t mix in with your real accounts.</p>
+          <ClearTestData items={practice} />
+        </div>
+      )}
+      {live && (
+        <div className="rounded-xl bg-line/40 p-4 space-y-1.5 text-sm">
+          <p className="font-medium">One rule for Plaid&apos;s free plan</p>
+          <p className="text-muted">You get 10 bank links, and removing a bank never gives its link back. Link each bank once. If one stops working later, use Reconnect on the Accounts page.</p>
+          <LinkCountNote count={count} />
+        </div>
+      )}
       {busy ? (
         <div className="space-y-3" role="status" aria-live="polite">
           <div className="flex justify-between text-sm"><span className="font-medium">Importing transactions...</span><span className="text-muted tabular">{secs} s</span></div>
@@ -94,6 +116,118 @@ function BankStep({ choices, country, info, next, reload }: { choices: AddChoice
         <Link href="/accounts/add" className="text-sm text-muted underline underline-offset-4 hover:text-ink">Add accounts another way</Link>
         {!linked && !busy && <Skip onClick={next} />}
       </div>
+    </div>
+  );
+}
+
+// Plaid banks for this country, keys or not: the real path goes through the key step until real banks are on.
+const plaidHere = (c: AddChoices) => c.bank === "plaid" || c.plaidMissing;
+
+// Three ways in. The real bank is first and recommended; practice money is the made-up bank (no Plaid account needed).
+function StartStep({ choices, plaidLive, go, country }: { choices: AddChoices; plaidLive: boolean; go: (to: Step) => void; country: { locale: string; currency: string } }) {
+  const [practicing, setPracticing] = useState(false);
+  const [byHand, setByHand] = useState(false);
+  const plaid = plaidHere(choices);
+  const real = plaid || !!choices.bank || choices.feeds.length > 0;
+  const Option = ({ title, body, onClick, primary }: { title: string; body: string; onClick: () => void; primary?: boolean }) => (
+    <button type="button" onClick={onClick} className={`w-full text-left rounded-xl border p-4 hover:border-ink transition-colors ${primary ? "border-ink" : "border-line"}`}>
+      <span className="block font-medium">{title}{primary && <span className="ml-2 text-xs font-normal text-muted">Recommended</span>}</span>
+      <span className="block text-sm text-muted mt-0.5">{body}</span>
+    </button>
+  );
+  if (byHand)
+    return (
+      <div className="space-y-5">
+        <Head title="Add your money by hand" body="Import a statement file from your bank's website (CSV, OFX or QIF), or add accounts and type in what you have." />
+        <div className="flex flex-col gap-3">
+          <ImportStatement accounts={[]} locale={country.locale} currency={country.currency} />
+          <Link href="/accounts/add" className="btn">Add an account by hand</Link>
+          <button onClick={() => go("money")} className="btn-primary">Continue</button>
+        </div>
+        <Skip onClick={() => setByHand(false)} label="Back" />
+      </div>
+    );
+  return (
+    <div className="space-y-5">
+      <Head title="How do you want to start?" body="You can switch later. Practice money and by-hand accounts can both move to a real bank." />
+      <div className="space-y-3">
+        {real && <Option primary title="Connect my real bank" body={plaid ? (plaidLive ? "Bagman reads your accounts through Plaid. It can see them, never move money." : "Bagman reads your accounts through Plaid, free for up to 10 banks. First you make a free Plaid account; Bagman walks you through it.") : "Bagman reads your accounts through a secure link. It can see them, never move money."} onClick={() => go(plaid && !plaidLive ? "keys" : "bank")} />}
+        {practicing ? (
+          <div className="rounded-xl border border-line p-4 space-y-3">
+            <p className="text-sm">Bagman adds a made-up bank with a few months of made-up spending. A banner stays at the top until you switch to your real bank.</p>
+            <DemoBankButton primary onDone={() => go("money")} />
+          </div>
+        ) : (
+          <Option title="Try it with practice money" body="Made-up accounts, so you can look around before you connect anything." onClick={() => setPracticing(true)} />
+        )}
+        <Option title="Enter it myself" body="Import statements from your bank's website, or type in your accounts." onClick={() => setByHand(true)} />
+      </div>
+    </div>
+  );
+}
+
+// Plaid keys for real banks, in four small steps. The secret is checked against both of Plaid's environments, so a
+// Sandbox secret or a mismatched pair gets a plain reason instead of "didn't work".
+function KeysStep({ next, back }: { next: () => void; back: () => void }) {
+  const [part, setPart] = useState(0);
+  const [id, setId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  async function check() {
+    setBusy(true);
+    setMsg(null);
+    const r = await fetch("/api/setup/plaid-keys", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: id, secret, want: "real" }) })
+      .then((r) => r.json()).catch(() => ({ ok: false, message: "Bagman couldn't check the keys. Try again." }));
+    setBusy(false);
+    setMsg({ ok: !!r.ok, text: r.message ?? r.error ?? "Bagman couldn't check the keys." });
+    if (r.ok) { setSecret(""); next(); }
+  }
+  const a = (href: string, label: string) => <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4">{label}</a>;
+  const parts = [
+    { title: "Make a free Plaid account", body: <>Plaid is the service banks use to share your accounts with apps like this one. Make an account at {a("https://dashboard.plaid.com/signup", "dashboard.plaid.com")}. Any name works for the company; it&apos;s just you.</> },
+    { title: "Turn on real banks", body: <>In Plaid&apos;s dashboard, ask for production access and pick the free Trial. It covers 10 banks. Plaid has to approve it before real banks work, so you can try practice money while you wait.</> },
+  ];
+  return (
+    <div className="space-y-5">
+      <div className="text-xs text-muted tabular">Part {part + 1} of 3</div>
+      {part < 2 ? (
+        <>
+          <Head title={parts[part].title} />
+          <p className="text-sm">{parts[part].body}</p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Skip onClick={part ? () => setPart(part - 1) : back} label="Back" />
+            <button onClick={() => setPart(part + 1)} className="btn-primary">{part === 0 ? "I have an account" : "It's turned on"}</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <Head title="Paste your keys" body="On Plaid's Keys page, copy the client ID and the secret marked Production. They stay on this computer." />
+          <p className="text-sm">{a("https://dashboard.plaid.com/developers/keys", "Open Plaid's Keys page")}</p>
+          <label className="block space-y-1"><span className="text-sm font-medium">Client ID</span><input value={id} onChange={(e) => setId(e.target.value)} autoComplete="off" spellCheck={false} className="input w-full font-mono" /></label>
+          <label className="block space-y-1"><span className="text-sm font-medium">Production secret</span><input value={secret} onChange={(e) => setSecret(e.target.value)} type="password" autoComplete="off" spellCheck={false} className="input w-full font-mono" /></label>
+          {msg && <p role="status" className={`text-sm ${msg.ok ? "text-brand" : "text-bad"}`}>{msg.text}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Skip onClick={() => setPart(1)} label="Back" />
+            <button onClick={check} disabled={busy || !id.trim() || !secret.trim()} className="btn-primary">{busy ? "Checking with Plaid..." : "Check and save"}</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Pay and bills, checked once: the paycheck the bank filed as something else, and repeat payments not on the calendar yet.
+function MoneyStep({ pay, bills, next }: { pay: PayFoundProps | null; bills: CalPending[]; next: () => void }) {
+  const router = useRouter();
+  useEffect(() => { router.refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const none = !pay && !bills.length;
+  return (
+    <div className="space-y-5">
+      <Head title="Check your pay and bills" body={none ? "Nothing to check yet. Bagman keeps looking as transactions arrive, and asks on Home when it finds your pay or a new bill." : "Bagman found these in your transactions. A quick yes or no makes Left this month right."} />
+      {pay && <PayFound {...pay} />}
+      {bills.length > 0 && <CalendarReview key={bills.map((b) => b.id).join()} items={bills} />}
+      <div className="flex justify-end"><button onClick={next} className="btn-primary">Continue</button></div>
     </div>
   );
 }
@@ -177,12 +311,14 @@ function ResultStep({ finish, back }: { finish: (href: string) => void; back: ()
   );
 }
 
-export function Onboarding({ profile: initial, start, setupCountry, choices }: { profile: Profile; start: Step; setupCountry?: string; choices: AddChoices }) {
+export type Setup = { plaidLive: boolean; practice: { id: string; name: string }[]; pay: PayFoundProps | null; bills: CalPending[]; reopened: boolean };
+
+export function Onboarding({ profile: initial, start, setupCountry, choices, setup }: { profile: Profile; start: Step; setupCountry?: string; choices: AddChoices; setup: Setup }) {
   const router = useRouter();
-  // Setup step 3 already asked where they live: save that and start at the bank step.
-  const preset = start === "country" && setupCountry ? { ...initial, country: setupCountry, currency: countryOf(setupCountry).currency, onboarding: "bank" } : null;
+  // Setup step 3 already asked where they live: save that and start at the start step.
+  const preset = start === "country" && setupCountry ? { ...initial, country: setupCountry, currency: countryOf(setupCountry).currency, onboarding: "start" } : null;
   const [profile, setProfile] = useState<Profile>(preset ?? initial);
-  const [step, setStep] = useState<Step>(preset ? "bank" : STEPS.includes(start) ? start : "result");
+  const [step, setStep] = useState<Step>(preset ? "start" : STEPS.includes(start) ? start : "result");
   const [info, setInfo] = useState<Info | null>(null);
   // Writes run one after another so a later step never lands before an earlier one.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -190,40 +326,49 @@ export function Onboarding({ profile: initial, start, setupCountry, choices }: {
 
   useEffect(() => {
     if (preset) write(preset).then(() => router.refresh());
+    if (!setup.reopened && location.search) history.replaceState(null, "", "/welcome");
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (step !== "country" && step !== "result") load().then(setInfo);
-  }, [step === "country"]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (step === "bank" || step === "money") load().then(setInfo);
+  }, [step]);
 
-  // Saves the answers and the next step together, and shows the next step at once.
-  function save(patch: Partial<Profile> = {}) {
-    const next = STEPS[STEPS.indexOf(step) + 1];
-    const p = { ...profile, ...patch, onboarding: next };
+  // Saves the answers and the step, and shows it at once. Reopened, only the answers are saved.
+  function go(to: Step, patch: Partial<Profile> = {}) {
+    const p = setup.reopened ? { ...profile, ...patch } : { ...profile, ...patch, onboarding: to };
     setProfile(p);
-    setStep(next);
+    setStep(to);
     write(p);
+    // Reopened, the step lives in the address, so a reload (new keys restart Bagman's server) lands on it again.
+    if (setup.reopened) history.replaceState(null, "", `/welcome?step=${to}`);
   }
+  const save = (patch: Partial<Profile> = {}) => go(STEPS[STEPS.indexOf(step) + 1], patch);
   async function finish(href: string) {
     await write({ ...profile, onboarding: "done" });
     router.push(href);
   }
 
-  const i = STEPS.indexOf(step);
+  const shown = STEPS.filter((s) => s !== "result" && (s !== "keys" || plaidHere(choices)));
+  const i = shown.indexOf(step);
+  const body: Record<Step, ReactNode> = {
+    country: <Welcome profile={profile} onDone={(p) => { setProfile(p); setStep("start"); router.refresh(); }} />,
+    start: <StartStep choices={choices} plaidLive={setup.plaidLive} go={go} country={countryOf(profile.country)} />,
+    keys: <KeysStep next={() => { go("bank"); router.refresh(); }} back={() => go("start")} />,
+    bank: <BankStep choices={choices} country={countryOf(profile.country).code} info={info} next={() => save()} reload={() => load().then(setInfo)} live={setup.plaidLive} practice={setup.practice} />,
+    money: <MoneyStep pay={setup.pay} bills={setup.bills} next={() => save()} />,
+    goal: <GoalStep profile={profile} save={save} />,
+    result: <ResultStep finish={finish} back={() => go("bank")} />,
+  };
   return (
     <div className="w-full max-w-lg space-y-5">
       <div className="flex items-center justify-between px-1">
         <Logo />
-        {step !== "result" && <span className="text-xs text-muted tabular">Step {i + 1} of {STEPS.length - 1}</span>}
+        {i >= 0 && <span className="text-xs text-muted tabular">Step {i + 1} of {shown.length}</span>}
+        {setup.reopened && <Link href="/" className="text-xs text-muted underline underline-offset-4 hover:text-ink">Back to Bagman</Link>}
       </div>
-      {step !== "result" && (
-        <div className="h-1 bg-line rounded-full overflow-hidden mx-1"><div className="h-full bg-ink rounded-full transition-all" style={{ width: `${((i + 1) / (STEPS.length - 1)) * 100}%` }} /></div>
+      {i >= 0 && (
+        <div className="h-1 bg-line rounded-full overflow-hidden mx-1"><div className="h-full bg-ink rounded-full transition-all" style={{ width: `${((i + 1) / shown.length) * 100}%` }} /></div>
       )}
-      <div className="card p-6 md:p-8">
-        {step === "country" && <Welcome profile={profile} onDone={(p) => { setProfile(p); setStep("bank"); router.refresh(); }} />}
-        {step === "bank" && <BankStep choices={choices} country={countryOf(profile.country).code} info={info} next={() => save()} reload={() => load().then(setInfo)} />}
-        {step === "goal" && <GoalStep profile={profile} save={save} />}
-        {step === "result" && <ResultStep finish={finish} back={() => { const p = { ...profile, onboarding: "bank" }; setProfile(p); setStep("bank"); write(p); }} />}
-      </div>
+      <div className="card p-6 md:p-8">{body[step]}</div>
     </div>
   );
 }

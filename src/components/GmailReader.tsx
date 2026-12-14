@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { money } from "@/lib/format";
+import { useMoney } from "@/components/Money";
 
 // Settings > Banks: "Affirm from Gmail". Read-only access to the user's own Gmail, through a Google sign-in they own.
 // The sign-in opens in the outside browser (a plain link: Bagman's window sends it there), since Google won't sign in
@@ -15,6 +15,7 @@ type Status = {
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never");
 
 export function GmailReader() {
+  const { money } = useMoney();
   const [s, setS] = useState<Status | null>(null);
   const [edit, setEdit] = useState(false);
   const [id, setId] = useState("");

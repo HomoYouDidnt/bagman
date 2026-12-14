@@ -2,7 +2,8 @@ import Link from "next/link";
 import { DemoBankButton } from "@/components/DemoBank";
 import { FeedConnect } from "@/components/FeedConnect";
 import { ImportStatement } from "@/components/ImportStatement";
-import { AkahuButton, LinkBankButton, TestModeNote } from "@/components/PlaidButtons";
+import { AkahuButton, LinkBankButton, LinkCountNote, TestModeNote } from "@/components/PlaidButtons";
+import { linkCount } from "@/lib/link-count";
 import { countryOf } from "@/lib/countries";
 import { getUser } from "@/lib/data";
 import { addChoices } from "@/lib/providers";
@@ -26,6 +27,7 @@ export async function EmptyBank({ title = "Link an account to get started", body
         {choices.feeds.map((f) => <FeedConnect key={f} id={f} country={country.code} />)}
         {choices.bank === "akahu" && <AkahuButton primary />}
         {choices.bank === "plaid" && <LinkBankButton label={investOnly ? "Link a bank or card" : "Link a bank"} primary />}
+        {choices.bank === "plaid" && <LinkCountNote count={await linkCount(supabase)} className="max-w-md" />}
         {choices.sandbox && <LinkBankButton sandbox label="Use a test bank (sandbox)" />}
         {choices.sandbox && <TestModeNote />}
         {choices.demo && <DemoBankButton primary={!choices.bank && !choices.feeds.length} />}

@@ -3,7 +3,8 @@ import { countryOf } from "./countries.ts";
 // How money and dates print: the user's home currency and their country's locale. Server pages get it per
 // request (setFmtScope in data.ts), client components from useMoney (components/Money.tsx). Default: US dollars.
 // tz: the user's time zone (tz cookie). Only timestamps use it; unset means the runtime's own zone (the browser's on the client).
-export type Fmt = { currency: string; locale: string; tz?: string };
+// hide: amounts print as "$•••" (the hide-amounts switch, for showing Bagman on a call or a shared screen).
+export type Fmt = { currency: string; locale: string; tz?: string; hide?: boolean };
 export const US_FMT: Fmt = { currency: "USD", locale: "en-US" };
 let scope = () => US_FMT;
 export const setFmtScope = (get: () => Fmt) => void (scope = get);
@@ -24,8 +25,12 @@ const nf = (f: Fmt, cur: string, digits?: number) => {
 
 // cur: the amount's own currency (an account's or a transaction's); null means the home currency.
 // "|| 0" turns -0 into 0, so a zero total never prints as -$0.00.
-export const money = (n: number | null | undefined, cur?: string | null, f = scope()) => nf(f, cur || f.currency).format(n || 0);
-export const money0 = (n: number | null | undefined, cur?: string | null, f = scope()) => nf(f, cur || f.currency, 0).format(Math.round(n || 0) || 0);
+const masked = (x: Intl.NumberFormat) => {
+  let shown = false;
+  return x.formatToParts(1).map((p) => (["integer", "group", "decimal", "fraction"].includes(p.type) ? (shown ? "" : ((shown = true), "•••")) : p.value)).join("");
+};
+export const money = (n: number | null | undefined, cur?: string | null, f = scope()) => (f.hide ? masked(nf(f, cur || f.currency)) : nf(f, cur || f.currency).format(n || 0));
+export const money0 = (n: number | null | undefined, cur?: string | null, f = scope()) => (f.hide ? masked(nf(f, cur || f.currency, 0)) : nf(f, cur || f.currency, 0).format(Math.round(n || 0) || 0));
 
 // Plaid sign: positive = money out. Shown as plain amount; money in gets a "+".
 export const signed = (amount: number, cur?: string | null, f = scope()) => (amount < 0 ? `+${money(-amount, cur, f)}` : money(amount, cur, f));

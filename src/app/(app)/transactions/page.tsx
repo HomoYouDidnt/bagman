@@ -34,6 +34,11 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
   const from = DAY.test(sp.from ?? "") ? sp.from : undefined;
   const to = DAY.test(sp.to ?? "") ? sp.to : undefined;
   const since = from ?? (range && !to ? ymd(new Date(now.getTime() - Number(range) * 864e5)) : undefined);
+  // The download takes the same filters as the list, so Export saves what's on screen (every page of it).
+  const exportQuery = (() => {
+    const p = new URLSearchParams(Object.entries({ q, category, account, tag, range, from, to }).filter((e): e is [string, string] => !!e[1]));
+    return p.size ? `?${p}` : "";
+  })();
   const { supabase, user } = await getUser();
   const country = countryOf(user?.user_metadata?.profile?.country);
 
@@ -98,6 +103,7 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
           {!!txns.length && <span className="tabular" title="Your own accounts, without transfers and hidden transactions">{shared ? "Yours: " : ""}{money(out)} out · <span className="text-good">{money(inn)} in</span></span>}
           <AddTransaction accounts={own} cats={cats} allTags={tags} />
           <ImportStatement link accounts={ownManual} locale={country.locale} currency={country.currency} />
+          <a href={`/api/transactions/export${exportQuery}`} download className="text-ink underline underline-offset-2 hover:opacity-70">Export CSV</a>
           <Link href="/transactions/rules" className="text-ink underline underline-offset-2 hover:opacity-70">Rules</Link>
         </span>
       </div>

@@ -34,7 +34,7 @@ async function saveCountry(profile: Profile, country: string, currency: string) 
 }
 
 // First run: pick a country before anything else, guessed from the browser. onDone: the next onboarding step,
-// which the saved profile resumes at (onboarding: "bank"); without it, the dashboard.
+// which the saved profile resumes at (onboarding: "start"); without it, the dashboard.
 export function Welcome({ profile, onDone }: { profile: Profile; onDone?: (p: Profile) => void }) {
   const router = useRouter();
   const [c, setC] = useState({ country: "", currency: "" });
@@ -49,7 +49,7 @@ export function Welcome({ profile, onDone }: { profile: Profile; onDone?: (p: Pr
 
   async function go() {
     setBusy(true);
-    const next = onDone ? { ...profile, onboarding: "bank" } : profile;
+    const next = onDone ? { ...profile, onboarding: "start" } : profile;
     if (await saveCountry(next, c.country, c.currency)) {
       if (onDone) onDone({ ...next, country: c.country, currency: c.currency });
       else router.replace("/");

@@ -5,6 +5,8 @@ import { loadCalendar } from "@/lib/bills-calendar-load";
 import { dateLabel, money, money0, plural, ymd } from "@/lib/format";
 import { PlannedMoney, type PlannedRow } from "@/components/PlannedMoney";
 import { CalendarReview } from "@/components/CalendarReview";
+import { ForecastCard } from "@/components/ForecastCard";
+import { loadForecast } from "@/lib/cash-forecast-load";
 
 // Every bill, subscription and loan payment in a month, on a calendar and as a list. Bills come from the recurring
 // charges Bagman found; hand-added loans (Affirm and the like) come from their usual day on the Debt page; planned money
@@ -20,9 +22,10 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
   const thisMonth = today.slice(0, 7);
   const month = MONTH.test(sp.m ?? "") ? sp.m! : thisMonth;
 
-  const [cal, { data: planRows, error: planErr }] = await Promise.all([
+  const [cal, { data: planRows, error: planErr }, forecast] = await Promise.all([
     loadCalendar(supabase, uid, month, today),
     supabase.from("planned").select("id, name, amount, income, day, note, active").eq("user_id", uid).order("day"),
+    month === thisMonth ? loadForecast(supabase, uid, today).catch(() => null) : null,
   ]);
   const plannedRows = ((planRows ?? []) as PlannedRow[]).map((p) => ({ ...p, amount: Number(p.amount) }));
 
@@ -53,6 +56,7 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
         </div>
       </div>
 
+      {forecast && <ForecastCard f={forecast} />}
       {cal.pending.length > 0 && <CalendarReview key={cal.pending.map((p) => p.id).join()} items={cal.pending} />}
 
       <section className="card overflow-hidden">

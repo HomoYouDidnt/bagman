@@ -126,7 +126,7 @@ export function SetupChecklist({ signedIn }: { signedIn: boolean }) {
             <button className="w-full flex items-center gap-4 px-6 py-4 text-left row-hover" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
               <span className="flex-1 min-w-0">
                 <span className="block font-medium">More options</span>
-                <span className="block text-sm text-muted truncate">Sign-in codes, local AI model, Claude Code</span>
+                <span className="block text-sm text-muted truncate">Sign-in codes and AI that runs on this computer</span>
               </span>
               <ChevronDown size={18} className={`text-muted shrink-0 transition-transform duration-300 ${moreOpen ? "rotate-180" : ""}`} />
             </button>
@@ -150,7 +150,7 @@ export function SetupChecklist({ signedIn }: { signedIn: boolean }) {
         )}
 
         <p className="text-xs text-muted text-center px-4 pt-2">
-          Keys are saved to <code>.env.local</code> in Bagman&apos;s data folder. This page only ever shows whether each one is saved.
+          Keys stay on this computer. This page only ever shows whether each one is saved, never the key itself.
         </p>
       </div>
     </main>

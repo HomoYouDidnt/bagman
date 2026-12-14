@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { usePlaidLink } from "react-plaid-link";
 import { toast } from "@/components/Toast";
 import { plural } from "@/lib/format";
+import { linkCountText, REMOVE_WARNING } from "@/lib/link-guard";
+import type { LinkCount } from "@/lib/link-count";
 
 export type LinkKind = "bank" | "investments";
 export type Linked = { institution: string | null; accounts: number; added: number; holdings: number; kind: LinkKind };
@@ -134,8 +136,9 @@ export function AddAccountLink() {
   );
 }
 
-/** Reconnect (when broken) and Remove, with a confirm step, for one bank connection. */
-export function ConnectionActions({ itemId, broken, name }: { itemId: string; broken: boolean; name: string }) {
+/** Reconnect and Remove, with a confirm step, for one bank connection. Reconnect is Plaid's sign-in-again, which keeps
+ *  the same link; on Plaid's free plan Remove uses a link up for good, so its confirm says so when real banks are on. */
+export function ConnectionActions({ itemId, broken, name, live = false }: { itemId: string; broken: boolean; name: string; live?: boolean }) {
   const router = useRouter();
   const { start, busy, error } = useLinkBank(itemId);
   const [confirm, setConfirm] = useState(false);
@@ -150,25 +153,51 @@ export function ConnectionActions({ itemId, broken, name }: { itemId: string; br
     setConfirm(false);
     router.refresh();
   }
+  const reconnect = (primary: boolean) => (
+    <button className={primary ? "btn-primary" : "btn"} onClick={() => { setConfirm(false); start(); }} disabled={busy || removing}>{busy ? "Reconnecting..." : "Reconnect"}</button>
+  );
   return (
-    <span className="flex flex-col items-end gap-1">
-      <span className="flex items-center gap-2">
-        {confirm ? (
-          <>
-            <span className="text-xs text-muted">Remove {name} and its transactions?</span>
-            <button className="btn text-bad" onClick={remove} disabled={removing}>{removing ? "Removing..." : "Remove"}</button>
+    <span className="flex flex-col items-end gap-1 max-w-md">
+      {confirm ? (
+        <>
+          <span className="text-xs text-muted text-right">Remove {name} and its transactions?{live ? ` ${REMOVE_WARNING}` : ""}</span>
+          <span className="flex items-center gap-2">
+            {live && reconnect(true)}
+            <button className="btn text-bad" onClick={remove} disabled={removing}>{removing ? "Removing..." : "Remove anyway"}</button>
             <button className="btn" onClick={() => setConfirm(false)} disabled={removing}>Cancel</button>
-          </>
-        ) : (
-          <>
-            {broken && <button className="btn-primary" onClick={() => start()} disabled={busy}>{busy ? "Reconnecting..." : "Reconnect"}</button>}
-            <button className="btn" onClick={() => setConfirm(true)}>Remove</button>
-          </>
-        )}
-      </span>
+          </span>
+        </>
+      ) : (
+        <span className="flex items-center gap-2">
+          {(broken || live) && reconnect(broken)}
+          <button className="btn" onClick={() => setConfirm(true)}>Remove</button>
+        </span>
+      )}
       {(error || removeError) && <span className="text-xs text-bad">{error || removeError}</span>}
     </span>
   );
+}
+
+/** "3 of 10 free bank links used", and which banks were linked before, so the same bank isn't linked twice. Real banks only. */
+export function LinkCountNote({ count, className = "" }: { count: LinkCount | null; className?: string }) {
+  if (!count?.live) return null;
+  return (
+    <p className={`text-xs text-muted ${className}`}>
+      <span className={count.used >= 8 ? "text-bad" : "text-ink"}>{linkCountText(count.used)}.</span>{" "}
+      {count.before.length
+        ? `Linked before: ${count.before.join(", ")}. Linking one of these again uses another free link, so use Reconnect on Accounts if it stopped working.`
+        : "Link each bank once. If one stops working, press Reconnect instead of removing it."}
+    </p>
+  );
+}
+
+/** The same count for client pages, from /api/plaid/links. */
+export function useLinkCount() {
+  const [count, setCount] = useState<LinkCount | null>(null);
+  useEffect(() => {
+    fetch("/api/plaid/links").then((r) => (r.ok ? r.json() : null)).then(setCount).catch(() => {});
+  }, []);
+  return count;
 }
 
 export function SyncButton({ subtle = false }: { subtle?: boolean }) {
@@ -205,7 +234,7 @@ export function TestModeNote() {
   return (
     <p className="text-sm text-muted max-w-md">
       Test mode: Plaid only shows made-up banks. Sign in with <code className="font-mono text-ink">user_good</code> and <code className="font-mono text-ink">pass_good</code>.{" "}
-      <a href="/go-live" className="text-ink underline underline-offset-2 hover:opacity-70">Use your real bank</a>
+      <a href="/welcome?step=keys" className="text-ink underline underline-offset-2 hover:opacity-70">Use your real bank</a>
     </p>
   );
 }

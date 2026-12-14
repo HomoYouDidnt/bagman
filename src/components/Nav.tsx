@@ -1,32 +1,37 @@
 "use client";
 
-import { ArrowLeftRight, ChartPie, ClipboardList, Ellipsis, House, Landmark, MessageCircle, Monitor, Moon, Sun } from "lucide-react";
+import { CalendarDays, ChartPie, Ellipsis, HandCoins, House, Landmark, MessageCircle, Monitor, Moon, Sun } from "lucide-react";
 import Link from "next/link";
 import type { ComponentType } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useAssistant } from "@/components/Assistant";
 import { BookmarkButton, SavedList } from "@/components/Bookmarks";
+import { ADVANCED } from "@/lib/simple-mode";
 
-// Spending holds Budgets and Recurring as tabs, Plan holds Optimize, Bonuses and Cards, More holds the rest. Every page keeps its own URL.
+// Spending holds Transactions and Budgets, Bills holds the calendar and Recurring, More holds the money plan, Receipts
+// and (outside Simple mode) Optimize, Bonuses and Cards. Every page keeps its own URL.
 type Icon = ComponentType<{ size?: number; strokeWidth?: number }>;
 const LINKS: { href: string; label: string; icon: Icon }[] = [
   { href: "/", label: "Home", icon: House },
   { href: "/spending", label: "Spending", icon: ChartPie },
-  { href: "/transactions", label: "Activity", icon: ArrowLeftRight },
-  { href: "/plan", label: "Plan", icon: ClipboardList },
+  { href: "/calendar", label: "Bills", icon: CalendarDays },
+  { href: "/debt", label: "Debt", icon: HandCoins },
   { href: "/accounts", label: "Accounts", icon: Landmark },
   { href: "/more", label: "More", icon: Ellipsis },
 ];
-const SPENDING = [{ href: "/spending", label: "Overview" }, { href: "/budgets", label: "Budgets" }, { href: "/recurring", label: "Recurring" }, { href: "/calendar", label: "Calendar" }];
+const SPENDING = [{ href: "/spending", label: "Overview" }, { href: "/transactions", label: "Transactions" }, { href: "/budgets", label: "Budgets" }];
+const BILLS = [{ href: "/calendar", label: "Calendar" }, { href: "/recurring", label: "Recurring" }];
 const PLAN = [{ href: "/plan", label: "Money plan" }, { href: "/optimize", label: "Optimize" }, { href: "/bonuses", label: "Bonuses" }, { href: "/cards", label: "Cards" }];
 const under = (path: string, href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(href + "/"));
-const tabsOf = (path: string) => [SPENDING, PLAN].find((g) => g.some((t) => under(path, t.href)));
-const sectionOf = (path: string) => (SPENDING.some((t) => under(path, t.href)) ? "/spending" : PLAN.some((t) => under(path, t.href)) ? "/plan" : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/connect-ai") || under(path, "/debt") || under(path, "/receipts") ? "/more" : undefined));
+const tabsOf = (path: string) => [SPENDING, BILLS, PLAN].find((g) => g.some((t) => under(path, t.href)));
+const sectionOf = (path: string) =>
+  SPENDING.some((t) => under(path, t.href)) ? "/spending" : BILLS.some((t) => under(path, t.href)) ? "/calendar" : PLAN.some((t) => under(path, t.href)) ? "/more"
+  : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/connect-ai") || under(path, "/receipts") ? "/more" : undefined);
 
 const TITLES: Record<string, string> = {
-  "/": "Home", "/transactions": "Activity", "/spending": "Spending", "/budgets": "Budgets", "/recurring": "Recurring", "/calendar": "Bills calendar", "/plan": "Money plan",
-  "/optimize": "Optimize", "/bonuses": "Bonuses", "/cards": "Cards", "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts", "/go-live": "Use your real bank",
+  "/": "Home", "/transactions": "Transactions", "/spending": "Spending", "/budgets": "Budgets", "/recurring": "Recurring", "/calendar": "Bills calendar", "/plan": "Money plan",
+  "/optimize": "Optimize", "/bonuses": "Bonuses", "/cards": "Cards", "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts",
 };
 
 export function Nav() {
@@ -66,11 +71,12 @@ export function Nav() {
   );
 }
 
-// The tab bar on top of Spending and Plan pages. Lives in the layout, so it stays put while a tab loads.
-// cards: the Cards tab applies in the user's country (countries.ts).
-export function SectionTabs({ cards = true }: { cards?: boolean }) {
+// The tab bar on top of Spending, Bills and Plan pages. Lives in the layout, so it stays put while a tab loads.
+// cards: the Cards tab applies in the user's country (countries.ts). simple: Optimize, Bonuses and Cards stay hidden,
+// unless one of them is the page open (reached by a link), so its tab bar still makes sense.
+export function SectionTabs({ cards = true, simple = false }: { cards?: boolean; simple?: boolean }) {
   const path = usePathname();
-  const tabs = tabsOf(path)?.filter((t) => cards || t.href !== "/cards");
+  const tabs = tabsOf(path)?.filter((t) => (cards || t.href !== "/cards") && !(simple && ADVANCED.includes(t.href) && !under(path, t.href)));
   if (!tabs) return null;
   return (
     <nav data-tabs aria-label="Related pages" className="pill-tabs mb-6 max-w-full overflow-x-auto">

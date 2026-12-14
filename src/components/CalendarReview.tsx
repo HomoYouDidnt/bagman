@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "@/components/Toast";
 import type { CalPending } from "@/lib/bills-calendar";
-import { FREQ_LABEL, dateLabel, money } from "@/lib/format";
+import { useMoney } from "@/components/Money";
+import { FREQ_LABEL } from "@/lib/format";
 
 // Repeat payments Bagman spotted but hasn't put on the calendar yet. Nothing here counts toward the calendar, Left this
 // month or reminders until it's added; "Not a bill" keeps it off for good (Recurring's Show brings it back).
@@ -15,6 +16,7 @@ const FROM: Record<CalPending["from"], string> = {
 };
 
 export function CalendarReview({ items }: { items: CalPending[] }) {
+  const { money, dateLabel } = useMoney();
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [gone, setGone] = useState<Set<string>>(new Set());

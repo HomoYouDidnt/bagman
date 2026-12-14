@@ -9,6 +9,9 @@ import { LeftThisMonth } from "@/components/LeftThisMonth";
 import { Merchant } from "@/components/Merchant";
 import { PayFound } from "@/components/PayFound";
 import { PayQuestion } from "@/components/PayQuestion";
+import { SetupCard } from "@/components/SetupCard";
+import { ShortWarning } from "@/components/ForecastCard";
+import { loadForecast } from "@/lib/cash-forecast-load";
 import { SyncButton } from "@/components/PlaidButtons";
 import { TxnList } from "@/components/TxnList";
 import { WeekCard } from "@/components/WeekCard";
@@ -16,7 +19,8 @@ import { categories, getUser, moneyByMonth, today, TXN_SELECT_LIST, withAccountN
 import { dateLabel, money0, monthStart, ymd } from "@/lib/format";
 import { deterministicMoves, ladder } from "@/lib/plan";
 import { myPlanFacts } from "@/lib/plan-facts";
-import { payGuess } from "@/lib/pay";
+import { payFound, setupFacts } from "@/lib/setup-progress";
+import { setupLeft, setupSteps } from "@/lib/setup-steps";
 import { moneyPicture } from "@/lib/steps";
 import { fetchChecks } from "@/lib/unsure";
 
@@ -29,18 +33,23 @@ async function HomeCheck({ checks }: { checks: Promise<Checks> }) {
 // Pay the bank filed as something else (lib/pay.ts). Streams in beside the rest.
 async function PayCheck({ uid, today, notPay }: { uid: string; today: string; notPay: string[] }) {
   const { supabase } = await getUser();
-  const since = ymd(new Date(Date.parse(today) - 90 * 864e5));
-  const { data } = await supabase.from("transactions").select("date, amount, name, merchant_name, custom_name, category:categories(id, key, label, kind), account:accounts!inner(type)")
-    .eq("user_id", uid).eq("ignored", false).neq("account.type", "loan").lt("amount", -200).gte("date", since).limit(500); // a loan's own credits aren't pay
-  type R = { date: string; amount: number; name: string; merchant_name: string | null; custom_name: string | null; category: { key: string; label: string; kind: string } | null };
-  const rows = (data ?? []) as unknown as R[];
-  const name = (r: R) => r.merchant_name ?? r.name;
-  const pay = payGuess(rows.map((r) => ({ name: name(r), date: r.date, amount: Number(r.amount), kind: r.category?.kind ?? null })), notPay);
-  if (!pay) return null;
-  const { data: income } = await supabase.from("categories").select("id").eq("key", "INCOME").is("user_id", null).maybeSingle();
-  if (!income) return null;
-  const filedAs = rows.find((r) => name(r) === pay.name)?.category?.label ?? "something else";
-  return <PayFound pay={pay} filedAs={filedAs} incomeId={income.id as string} notPay={notPay} />;
+  const found = await payFound(supabase, uid, today, notPay);
+  return found ? <PayFound {...found} /> : null;
+}
+
+// The 60-day forecast, on Home only when checking would run short. Streams in.
+async function ShortCheck({ uid, today }: { uid: string; today: string }) {
+  const { supabase } = await getUser();
+  return <ShortWarning f={await loadForecast(supabase, uid, today).catch(() => null)} />;
+}
+
+// What's left after the setup assistant, until it's all done or they hide it. Streams in.
+async function FinishSetup({ uid, today, profile, notPay }: { uid: string; today: string; profile: Record<string, unknown>; notPay: string[] }) {
+  if (profile.setupCard === "hidden") return null;
+  const { supabase } = await getUser();
+  const steps = setupSteps(await setupFacts(supabase, uid, today, profile, notPay));
+  const left = setupLeft(steps);
+  return left ? <SetupCard steps={steps} left={left} /> : null;
 }
 
 // One line pointing at the plan, or the one question Bagman needs answered. Streams in: the plan facts are the slow part.
@@ -100,7 +109,7 @@ export default async function Dashboard() {
 
   return (
     <div className="space-y-4 max-w-4xl">
-      <GoLiveCard country={profile?.country} userId={user?.id} />
+      <GoLiveCard userId={user?.id} />
       {!profile?.country && <CountryBanner profile={profile ?? {}} />}
       {!!noRate?.length && <p className="card px-5 py-3 text-sm text-muted">Totals leave out money in {(noRate as string[]).join(", ")}. No exchange rate is available for it.</p>}
 
@@ -113,6 +122,8 @@ export default async function Dashboard() {
         ))}
       </section>
 
+      <Suspense fallback={null}><FinishSetup uid={uid} today={day} profile={profile ?? {}} notPay={(user?.user_metadata?.not_pay as string[] | undefined) ?? []} /></Suspense>
+      {cash != null && <Suspense fallback={null}><ShortCheck uid={uid} today={day} /></Suspense>}
       {cash != null && <Suspense fallback={null}><LeftThisMonth uid={uid} today={day} /></Suspense>}
       <Suspense fallback={null}><PayCheck uid={uid} today={day} notPay={(user?.user_metadata?.not_pay as string[] | undefined) ?? []} /></Suspense>
       <Suspense fallback={null}><NextStep profile={profile ?? {}} /></Suspense>
@@ -168,7 +179,7 @@ export default async function Dashboard() {
           <span className="text-sm text-muted">Latest spending</span>
           <span className="flex items-center gap-4"><SyncButton subtle /><Link href="/transactions" className="text-sm text-muted hover:text-ink">See all</Link></span>
         </div>
-        {txns.length ? <TxnList txns={txns} today={day} /> : <p className="px-5 pb-5 text-sm text-muted">No transactions yet. Press sync in a minute.</p>}
+        {txns.length ? <TxnList txns={txns} today={day} /> : <p className="px-5 pb-5 text-sm text-muted">No transactions yet. They show up here as your bank sends them.</p>}
       </section>
     </div>
   );

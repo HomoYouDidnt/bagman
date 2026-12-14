@@ -1,6 +1,7 @@
 import "server-only";
 import type { CountryCode, InvestmentTransaction, RemovedTransaction, Transaction, TransactionStream } from "plaid";
 import { categoryKey, plaid, PLAID_COUNTRIES } from "@/lib/plaid";
+import { clientTag } from "@/lib/link-tag";
 import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
@@ -328,6 +329,9 @@ export async function linkItem(userId: string, publicToken: string, countries?: 
     .select(ITEM_COLS)
     .single();
   if (error) throw error;
+  // Kept after the bank is removed: on Plaid's free plan every link uses one of 10 for good (src/lib/link-guard.ts).
+  const env = ex.access_token.startsWith("access-production-") ? "production" : ex.access_token.startsWith("access-sandbox-") ? "sandbox" : "other";
+  await db.from("plaid_link_log").upsert({ user_id: userId, plaid_item_id: ex.item_id, institution_id: institutionId, institution_name: details?.institution_name ?? null, env, plaid_client: clientTag(process.env.PLAID_CLIENT_ID) }, { onConflict: "plaid_item_id", ignoreDuplicates: true });
   const synced = await syncItem(item);
   // What the "Linked ..." message counts: this connection's accounts and holdings.
   const { data: accts } = await db.from("accounts").select("id").eq("item_id", item.id);

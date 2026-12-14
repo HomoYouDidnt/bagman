@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { foldPlans, linkPlans, parseAffirm, type AffirmEvent, type LoanAccount, type Plan } from "@/lib/affirm";
-import { AFFIRM_QUERY, accessToken, getMail, GmailError, listIds, revoke, seal, unseal, type Box } from "@/lib/gmail";
+import { AFFIRM_QUERY, accessToken, GmailError, listIds, readEach, revoke, seal, unseal, type Box } from "@/lib/gmail";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // The Gmail reader's database side. It runs as the server (the sign-in table has no policies), so every query here
@@ -77,11 +77,10 @@ export async function syncAffirm(userId: string, today: string, f: typeof fetch 
       }
       saved = events.length;
     };
-    for (let i = 0; i < ids.length; i += 4) {
-      const mails = await Promise.all(ids.slice(i, i + 4).map((id) => getMail(f, token, id)));
-      for (const m of mails) events.push(parseAffirm(m) ?? { message_id: m.id, kind: "other", loan_id: null, merchant: null, amount: null, event_date: null, data: {} });
+    await readEach(f, token, ids, async (m) => {
+      events.push(parseAffirm(m) ?? { message_id: m.id, kind: "other", loan_id: null, merchant: null, amount: null, event_date: null, data: {} });
       if (events.length - saved >= 40) await save();
-    }
+    });
     await save();
     const result = { read: ids.length, new_events: events.filter((e) => e.kind !== "other").length, ...(await applyPlans(admin, userId, today)) };
     await stamp({ last_error: null, last_result: result });

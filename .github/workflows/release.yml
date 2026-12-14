@@ -5,6 +5,9 @@
 # The signing key lives only in the repository secret BAGMAN_UPDATE_KEY (the private key's PEM text). It's handed to
 # the one step that signs, never written to a file, and the app checks every release against the public key in
 # desktop/build/update-key.pem. No other secret is used.
+#
+# Order: build and sign on Linux, test that exact zip on a Windows runner (windows-check.yml), publish only if it passes,
+# then have the release before it update itself to the new one on Windows and check the version it ends up on.
 name: Release
 
 on:
@@ -20,9 +23,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +38,7 @@ jobs:
           node-version: 22
 
       - name: The tag matches the app's version
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -46,6 +52,7 @@ jobs:
             echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           fi
           test -s desktop/build/update-key.pem || { echo "desktop/build/update-key.pem is missing"; exit 1; }
+          grep -m1 '^TAG=' "$GITHUB_ENV" | sed 's/^TAG=/tag=/' >> "$GITHUB_OUTPUT"
 
       - name: The signing key matches the app's public key
         env:
@@ -77,10 +84,68 @@ jobs:
           BAGMAN_UPDATE_KEY: ${{ secrets.BAGMAN_UPDATE_KEY }}
         run: cd desktop && node scripts/release.mjs sign --env
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: desktop/dist/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: build
+    uses: ./.github/workflows/windows-check.yml
+    with:
+      release-artifact: release
+
+  publish:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
-          gh release create "$TAG" desktop/dist/release/* --target "$GITHUB_SHA" \
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" \
             --repo "$GITHUB_REPOSITORY" --title "Bagman ${TAG#v}" \
             --notes "Unzip anywhere and open Bagman.exe. Bagman already installed updates itself from the tray."
+
+  # The release before this one, on Windows, finds the new one, downloads it, restarts into it and ends up on its version.
+  update:
+    needs: [build, publish]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The release before this one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft | not) | select(.tag_name != \"$TAG\")][0].tag_name")
+          test -n "$prev" || { echo "No earlier release to update from"; exit 1; }
+          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$prev" --jq '.assets[] | select(.name | test("^Bagman-.*-win\\.zip$")) | .id')
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$RUNNER_TEMP/old.zip"
+          7z x "$RUNNER_TEMP/old.zip" -o"$RUNNER_TEMP/old" -y > /dev/null
+          echo "Updating from $prev to $TAG"
+
+      - name: It updates itself and ends up on the new version
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: node desktop/test/windows/update.mjs "$RUNNER_TEMP/old" "${TAG#v}"
