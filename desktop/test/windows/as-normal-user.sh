@@ -15,12 +15,13 @@ cmdfile="$RUNNER_TEMP/$id.cmd"; out="$RUNNER_TEMP/$id.log"; done="$RUNNER_TEMP/$
   echo "cd /d \"$(cygpath -w "$PWD")\""
   echo "whoami /groups | findstr /i \"Mandatory\" > \"$(cygpath -w "$out")\""
   echo "call $* >> \"$(cygpath -w "$out")\" 2>&1"
-  echo "echo %ERRORLEVEL%> \"$(cygpath -w "$done").tmp\""
+  echo "(echo %ERRORLEVEL%)> \"$(cygpath -w "$done").tmp\""
   echo "move /y \"$(cygpath -w "$done").tmp\" \"$(cygpath -w "$done")\" > nul"
 } > "$cmdfile"
 runas /trustlevel:0x20000 "cmd /c \"$(cygpath -w "$cmdfile")\"" || { echo "runas failed"; exit 1; }
 for ((i = 0; i < limit; i++)); do [ -f "$done" ] && break; sleep 1; done
 cat "$out" 2>/dev/null
 [ -f "$done" ] || { echo "timed out after ${limit}s"; exit 1; }
-code=$(tr -dc '0-9' < "$done")
+code=$(tr -dc "0-9" < "$done")
+echo "(exit code $code)"
 exit "${code:-1}"
