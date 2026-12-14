@@ -103,4 +103,11 @@ if (/not properly shut down|automatic recovery in progress|was interrupted/i.tes
 if (!/database system was shut down at/.test(secondRun)) fail("The next start didn't say Postgres had been shut down cleanly");
 if (/stopping it the hard way/.test(secondRun)) fail("The second quit had to stop Postgres the hard way");
 say("quit stops Postgres cleanly; the next start needed no recovery");
+
+// 5: run as an administrator (BAGMAN_EXPECT=admin) Bagman starts Postgres through pg_ctl, which drops those rights;
+// as a normal user (BAGMAN_EXPECT=normal) it starts Postgres directly, as before.
+const how = /starting Postgres through pg_ctl, which drops those rights/;
+if (process.env.BAGMAN_EXPECT === "admin" && !how.test(readLog())) fail("Run as an administrator, Bagman didn't start Postgres through pg_ctl");
+if (process.env.BAGMAN_EXPECT === "normal" && how.test(readLog())) fail("Run as a normal user, Bagman took the administrator's way");
+if (process.env.BAGMAN_EXPECT) say(`run as ${process.env.BAGMAN_EXPECT === "admin" ? "an administrator" : "a normal user"}, Postgres started the right way`);
 say("all checks passed");

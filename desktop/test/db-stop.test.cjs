@@ -41,6 +41,51 @@ test("pg_ctl's fast stop shuts the database down cleanly, and the next start nee
   }
 });
 
+// What Bagman does when it runs as an administrator on Windows: Postgres is started by pg_ctl (which drops the rights
+// there) and tracked by its process id. Here on Linux pg_ctl starts it the same way, minus the token.
+test("started through pg_ctl, Postgres logs to Bagman, works, stops cleanly and restarts with no recovery", { skip: process.platform !== "linux" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bagman-dbctl-"));
+  chmodSync(dir, 0o777);
+  const logs = [];
+  const onLog = (m) => logs.push(m);
+  const launch = { pgCtl: await pgCtlPath(), runAs: runAsPostgres() };
+  try {
+    let db = await startDb({ dir: join(dir, "db"), port: 54389, password: "pw-ctl", authenticatorPassword: "auth-pw", onLog, launch });
+    assert.ok(logs.some((l) => /starting Postgres through pg_ctl/.test(l)));
+    assert.ok(logs.some((l) => /ready to accept connections/.test(l)), "Postgres's own lines reach the log");
+    assert.ok(Number.isInteger(db.pg.process.pid));
+    await db.pool.query("create table kept (n int); insert into kept values (7);");
+    const pg = db.pg;
+    await db.stop();
+    assert.equal(pg.process, undefined, "nothing left to kill");
+    assert.ok(logs.some((l) => /database system is shut down/.test(l)), "a clean shutdown");
+    assert.ok(!logs.some((l) => /the hard way/.test(l)), logs.slice(-5).join("\n"));
+
+    logs.length = 0;
+    db = await startDb({ dir: join(dir, "db"), port: 54389, password: "pw-ctl", authenticatorPassword: "auth-pw", onLog, launch });
+    assert.ok(!logs.some((l) => /not properly shut down|automatic recovery/.test(l)), "no crash recovery on the next start");
+    assert.deepEqual((await db.pool.query("select n from kept")).rows, [{ n: 7 }]);
+    await db.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pg_ctl start that fails says why", { skip: process.platform !== "linux" }, async () => {
+  const { startWithPgCtl } = require("../lib/db.cjs");
+  await assert.rejects(startWithPgCtl({ ctl: await pgCtlPath(), dir: "/no/such/db", port: 54388, postgresFlags: [], onLog: () => {}, runAs: runAsPostgres() }), /didn't start through pg_ctl \(exit [1-9]/);
+});
+
+test("the stand-in process reports when Postgres exits", async () => {
+  const { watchPid } = require("../lib/db.cjs");
+  const { spawn } = require("node:child_process");
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 400)"]);
+  const proc = watchPid(child.pid, 50);
+  assert.equal(proc.exitCode, null);
+  await new Promise((r) => proc.once("exit", r));
+  assert.equal(proc.exitCode, 0);
+});
+
 test("if the clean stop fails, it falls back to embedded-postgres's own stop", async () => {
   const calls = [];
   const proc = { exitCode: null, signalCode: null, once: () => {} };

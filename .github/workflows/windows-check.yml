@@ -60,8 +60,11 @@ jobs:
 
       - name: Database start check (every Postgres line shown)
         run: |
-          net session > /dev/null 2>&1 && echo "the runner is an administrator; Postgres refuses that, so tests run as a Basic User" || echo "running as a normal user"
-          bash desktop/test/windows/as-normal-user.sh 120 node desktop/test/windows/db-start.mjs
+          net session > /dev/null 2>&1 || { echo "expected GitHub's runner to be an administrator"; exit 1; }
+          echo "-- as an administrator (Bagman must drop the rights before starting Postgres) --"
+          node desktop/test/windows/db-start.mjs --expect admin
+          echo "-- as a normal user --"
+          bash desktop/test/windows/as-normal-user.sh 120 node desktop/test/windows/db-start.mjs --expect normal
 
       - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
         run: cd desktop && bash test/windows/as-normal-user.sh 1800 npm test
@@ -87,5 +90,8 @@ jobs:
             echo "BAGMAN_APP=$(cygpath -w "$PWD/dist/win-unpacked")" >> "$GITHUB_ENV"
           fi
 
-      - name: Start-up test (fresh install, setup page, second copy, clean quit)
-        run: bash desktop/test/windows/as-normal-user.sh 900 node desktop/test/windows/start-up.mjs "$BAGMAN_APP"
+      - name: Start-up test as a normal user (fresh install, setup page, second copy, clean quit)
+        run: BAGMAN_EXPECT=normal bash desktop/test/windows/as-normal-user.sh 900 node desktop/test/windows/start-up.mjs "$BAGMAN_APP"
+
+      - name: Start-up test as an administrator (Run as administrator)
+        run: BAGMAN_EXPECT=admin node desktop/test/windows/start-up.mjs "$BAGMAN_APP"
