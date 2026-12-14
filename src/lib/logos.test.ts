@@ -1,6 +1,7 @@
 // Run: node src/lib/logos.test.ts
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { CARD_ART, CARDS } from "./cards.ts";
 import { isGeneric, logoFor, logoSlug } from "./logos.ts";
 
@@ -14,7 +15,7 @@ const cases: [string, string | null][] = [
 for (const [name, slug] of cases) assert.equal(logoSlug(name), slug, name);
 
 // Every slug and every card issuer has a file on disk.
-const pub = new URL("../../public", import.meta.url).pathname;
+const pub = fileURLToPath(new URL("../../public", import.meta.url));
 for (const [name] of cases) { const f = logoFor(name); if (f) assert.ok(existsSync(pub + f), f); }
 for (const c of CARDS) assert.ok(logoFor(c.issuer) && existsSync(pub + logoFor(c.issuer)), c.issuer);
 for (const [id, a] of Object.entries(CARD_ART)) {
