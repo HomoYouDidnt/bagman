@@ -58,6 +58,11 @@ jobs:
       - name: Build Bagman's server
         run: cd desktop && npm run prepare-app
 
+      - name: Database start check (every Postgres line shown)
+        run: |
+          net session > /dev/null 2>&1 && echo "running as an administrator" || echo "running as a normal user"
+          node desktop/test/windows/db-start.mjs
+
       - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
         run: cd desktop && npm test
 
