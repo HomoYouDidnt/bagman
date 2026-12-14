@@ -25,6 +25,9 @@ jobs:
       run:
         shell: bash
     steps:
+      # Same line endings as on Linux, so files read by the tests match byte for byte.
+      - run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -48,7 +51,9 @@ jobs:
 
       - name: Library tests (sums, setup steps, forecast, CSV, a 300-email Gmail first read)
         run: |
-          for f in $(find src -name "*.test.ts"); do node --no-warnings "$f" > /dev/null || { echo "FAILED: $f"; exit 1; }; done
+          failed=""
+          for f in $(find src -name "*.test.ts"); do node --no-warnings "$f" > /dev/null || failed="$failed $f"; done
+          if [ -n "$failed" ]; then echo "FAILED:$failed"; exit 1; fi
 
       - name: Build Bagman's server
         run: cd desktop && npm run prepare-app

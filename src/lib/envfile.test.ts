@@ -32,7 +32,8 @@ assert.deepEqual(bad.clean, {});
 const dir = mkdtempSync(join(tmpdir(), "bagman-env-"));
 writeFileSync(join(dir, ".env"), "PLAID_ENV=sandbox\nPLAID_SECRET=your_sandbox_secret\n");
 writeEnvLocal({ PLAID_ENV: "production", PLAID_SECRET: "0123456789abcdef0123456789abcd" }, dir);
-assert.equal(statSync(join(dir, ".env.local")).mode & 0o777, 0o600);
+// Windows has no owner-only file mode; there the file sits in the user's own profile folder, which Windows already keeps private.
+if (process.platform !== "win32") assert.equal(statSync(join(dir, ".env.local")).mode & 0o777, 0o600);
 assert.equal(readEnv(dir).PLAID_ENV, "production");
 const d = describe(readEnv(dir));
 assert.equal(d.PLAID_SECRET.set, true);
