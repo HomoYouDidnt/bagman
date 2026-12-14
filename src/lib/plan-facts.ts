@@ -12,9 +12,10 @@ import { addDays, toldMonthly } from "@/lib/insights";
 import { contributionRoom } from "@/lib/invest";
 import { validGoalPlan, type GoalPlan } from "@/lib/advice";
 import { isInterest } from "@/lib/debt";
+import { isStale } from "@/lib/recurring-find";
 import { loadStreams } from "@/lib/llm/tools/subscriptions";
 import { ESSENTIAL_KEYS, type CardOffer, type Facts } from "@/lib/plan";
-import { cancelUrl, categoryOf, isInstallment, negotiable, subscriptionAlerts } from "@/lib/subscriptions";
+import { cancelUrl, categoryOf, negotiable, streamKind, subscriptionAlerts } from "@/lib/subscriptions";
 import { IRS, marginalRate, TAX_YEAR } from "@/lib/tax";
 
 type Profile = Record<string, unknown> & { country?: string; currency?: string; state?: string; match?: string; income?: string; age?: string; dependents?: string; filing?: string; work?: string; goals?: string[] };
@@ -32,8 +33,6 @@ const REFUND_NAME = /tax ref|treas 310/i;
 const SIDE = /\b(stripe|upwork|fiverr|etsy|shopify|square|doordash|instacart|grubhub|lyft|uber)\b/i;
 // Plaid investment subtypes taxed as you go. Anything retirement, education or health stays out.
 const TAXABLE = new Set(["brokerage", "mutual fund", "stock plan", "cash management", "trust"]);
-// Recurring rows that are bills, not subscriptions (the Recurring page's split).
-const BILL_KEYS = ["RENT_AND_UTILITIES", "LOAN_PAYMENTS"];
 // Categories a spike check skips: payments, fees and taxes have their own moves, and "Other" has no budget worth setting.
 const NO_SPIKE = new Set(["LOAN_PAYMENTS", "CREDIT_CARD_PAYMENT", "BANK_FEES", "GOVERNMENT_AND_NON_PROFIT", "RENT_AND_UTILITIES", "TRANSFER_IN", "TRANSFER_OUT", "INCOME", "OTHER"]);
 // First day of the month n months from today's.
@@ -56,7 +55,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
   const [cash, { streams, txns: charges }, { data: rec }, months, txns, { data: cats }, room, cards, byMonth, { data: accts }, [taxTxns, { data: held }]] = await Promise.all([
     cash0 ?? cashInsights(supabase, profile, { userId, today }),
     loadStreams(supabase, userId),
-    supabase.from("recurring").select("merchant_name, frequency, average_amount:home_average, next_date, is_income, category:categories(key)").eq("user_id", userId).eq("active", true).neq("status", "TOMBSTONED"),
+    supabase.from("recurring").select("merchant_name, frequency, average_amount:home_average, last_date, next_date, is_income, category:categories(key)").eq("user_id", userId).eq("active", true).neq("status", "TOMBSTONED"),
     moneyByMonth(supabase, since),
     allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", since).order("id").range(a, b)),
     supabase.from("categories").select("id, label, key"),
@@ -73,7 +72,8 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
       : Promise.resolve([[] as Txn[], { data: [] as unknown[] }] as const),
   ]);
 
-  const recurring = ((rec ?? []) as unknown as { merchant_name: string; frequency: string; average_amount: number; next_date: string | null; is_income: boolean; category: { key: string } | null }[]).filter((s) => !s.is_income);
+  const recurring = ((rec ?? []) as unknown as { merchant_name: string; frequency: string; average_amount: number; last_date: string | null; next_date: string | null; is_income: boolean; category: { key: string } | null }[])
+    .filter((s) => !s.is_income && !isStale(s.last_date, s.frequency, today));
   const yearlyOf = (s: { frequency: string; average_amount: number }) => Number(s.average_amount) * (PER_YEAR[s.frequency] ?? 12);
   const bills: Facts["bills"] = recurring.map((s) => {
     const stream = streams.find((x) => x.merchant_name === s.merchant_name) ?? { merchant_name: s.merchant_name, average_amount: s.average_amount };
@@ -83,7 +83,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
       cat: catOf(s.category?.key ?? PLAID_KEYS.find((k) => plaid?.includes(k))),
       negotiable: negotiable(s.merchant_name, plaid), cancelUrl: cancelUrl(s.merchant_name), nextDate: s.next_date,
       // A loan or pay-over-time plan is a debt payment, never one of "your subscriptions".
-      sub: !BILL_KEYS.includes(s.category?.key ?? "") && !isInstallment({ ...stream, category: s.category }, charges),
+      sub: streamKind({ ...stream, is_income: false, category: s.category }, charges) === "subscription",
     };
   }).sort((a, b) => b.yearly - a.yearly);
 

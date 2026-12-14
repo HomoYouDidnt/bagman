@@ -377,6 +377,44 @@ test("repeat payments found by a sync wait on the calendar until the person adds
   await q("delete from public.recurring where id = $1", [id.id]);
 });
 
+test("card interest and stopped copies never show as subscriptions", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0].id;
+  const today = appToday();
+  const ago = (days) => new Date(Date.parse(today) - days * 864e5).toISOString().slice(0, 10);
+  const ahead = (days) => new Date(Date.parse(today) + days * 864e5).toISOString().slice(0, 10);
+  // Made-up streams, inserted the way a bank sync stores them and already shown.
+  const add = async (id, name, amount, last, next, key) => (await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review, category_id)
+    values ($1, $2, $3, 'MONTHLY', $4, $5, $6, false, 'MATURE', true, 'yes', $7) returning id`, [userId, id, name, amount, last, next, key ? await cat(key) : null])).rows[0].id;
+  const ids = [
+    await add("e2e-int-now", "Interest on Cash Advances", 98.76, ago(19), ahead(11), "BANK_FEES"),
+    await add("e2e-int-old", "Interest on Cash Advances", 87.65, ago(230), ahead(10), "BANK_FEES"), // an old copy the bank kept
+    await add("e2e-buy-int", "Interest on Purchases", 54.32, ago(19), ahead(11), null), // no label at all: the name says interest
+    await add("e2e-sub", "Quillstream Plus", 12.34, ago(19), ahead(11), "ENTERTAINMENT"),
+    await add("e2e-sub-old", "Quillstream Plus", 12.34, ago(300), ahead(12), "ENTERTAINMENT"), // a dead copy: not a second one
+  ];
+  const html = await (await fetch(`${svc.siteUrl}/recurring`, { headers: { cookie: jar } })).text();
+  const between = (a, b) => { const i = html.indexOf(a); assert.ok(i >= 0, a); const j = html.indexOf(b, i + a.length); return html.slice(i, j < 0 ? undefined : j); };
+  const subs = between(">Subscriptions<", ">Bills &amp; Utilities<");
+  assert.match(subs, /Quillstream Plus/);
+  assert.equal(subs.match(/font-medium">Quillstream Plus</g).length, 1, "the stopped copy isn't a second subscription");
+  assert.doesNotMatch(subs, /Interest on/, "interest is never a subscription");
+  assert.doesNotMatch(html, /2 Quillstream|Quillstream Plus subscriptions/, "no duplicate alert from a dead copy");
+  const costs = between(">Interest &amp; fees<", "Per month");
+  assert.match(costs, /Interest on Cash Advances/);
+  assert.match(costs, /Interest on Purchases/);
+  assert.equal(costs.match(/font-medium">Interest on Cash Advances</g).length, 1, "one stream, not one per old copy");
+  assert.doesNotMatch(costs, />Cancel</, "interest has no Cancel button");
+  assert.doesNotMatch(costs, /Bagman doesn.{1,8}t know that card/, "and no card offer");
+  assert.match(costs, /href="\/debt"/);
+  // The finder retires stopped bank copies so every other page drops them too.
+  const r = await fetch(`${svc.siteUrl}/api/recurring/find`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl } });
+  assert.equal(r.status, 200);
+  const st = Object.fromEntries((await q("select plaid_stream_id, status from public.recurring where id = any($1)", [ids])).rows.map((x) => [x.plaid_stream_id, x.status]));
+  assert.deepEqual(st, { "e2e-int-now": "MATURE", "e2e-int-old": "TOMBSTONED", "e2e-buy-int": "MATURE", "e2e-sub": "MATURE", "e2e-sub-old": "TOMBSTONED" });
+  await q("delete from public.recurring where id = any($1)", [ids]);
+});
+
 test("splits, learned rules and bank-link alerts work through PostgREST and the pages", { skip: !ready }, async () => {
   const q = (sql, args) => svc.pool.query(sql, args);
   const today = appToday();

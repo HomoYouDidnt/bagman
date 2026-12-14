@@ -1,5 +1,6 @@
 import { EmptyBank } from "@/components/EmptyBank";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { loadCalendar } from "@/lib/bills-calendar-load";
 import { AskButton } from "@/components/Assistant";
 import { BillAdvice, billName, CARD_NOTE, loadBills } from "@/components/BillsOnCards";
@@ -9,7 +10,8 @@ import { RecurringToggle } from "@/components/RecurringToggle";
 import { SubscriptionAlerts } from "@/components/SubscriptionAlerts";
 import { allRows, getUser, today as userToday } from "@/lib/data";
 import { dayLabel, FREQ_LABEL, FREQ_PER_MONTH, money, plural, ymd } from "@/lib/format";
-import { categoryOf, isInstallment, negotiable, subscriptionAlerts, type Charge } from "@/lib/subscriptions";
+import { isStale } from "@/lib/recurring-find";
+import { categoryOf, negotiable, streamKind, subscriptionAlerts, type Charge, type StreamKind } from "@/lib/subscriptions";
 
 type Stream = {
   id: string;
@@ -53,21 +55,29 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
     allRows<Charge>((f, t) => supabase.from("transactions").select("merchant_name, name, amount, date, plaid_category").eq("user_id", uid).gt("amount", 0).gte("date", since).order("id").range(f, t)),
   ]);
   const logos = new Map(logoRows.map((r) => [r.merchant_name, r.logo_url]));
-  const alerts = subscriptionAlerts(streams, txns);
+  // What each stream is, decided once (lib/subscriptions streamKind), and whether it has stopped.
+  const kinds = new Map(streams.map((s) => [s.id, streamKind({ ...s, category: s.category ?? null }, txns)]));
+  const kindOf = (s: Stream) => kinds.get(s.id)!;
+  const live = streams.filter((s) => !isStale(s.last_date, s.frequency, today));
+  const alerts = subscriptionAlerts(live, txns);
   const advice = new Map(cardBills.items.map((x) => [x.r.id, x]));
   const switchable = cardBills.items.filter((x) => x.gainMine >= 1);
   const cardGain = switchable.reduce((t, x) => t + x.gainMine, 0);
-  const ctx: RowCtx = { logos, txns, state: user?.user_metadata?.profile?.state, advice, money: cardBills.money };
+  const ctx: RowCtx = { logos, txns, state: user?.user_metadata?.profile?.state, advice, money: cardBills.money, kindOf };
 
   // Same count the calendar shows (it leaves out transfers, stopped charges and a loan's own bank rows).
   const waiting = (await loadCalendar(supabase, uid, today.slice(0, 7), today).catch(() => null))?.pending.length ?? 0;
-  const visible = streams.filter((s) => (all ? true : s.active && !s.is_income && (!s.next_date || s.next_date >= today)));
-  // Loans and pay-over-time plans (Affirm, a car loan) sit with bills, not subscriptions.
-  const isBill = (s: Stream) => s.category?.key === "RENT_AND_UTILITIES" || s.category?.key === "LOAN_PAYMENTS" || isInstallment({ ...s, category: s.category ?? null }, txns);
-  const subs = visible.filter((s) => !s.is_income && !isBill(s));
-  const bills = visible.filter((s) => !s.is_income && isBill(s));
-  const income = visible.filter((s) => s.is_income);
-  const monthly = streams.filter((s) => s.active && !s.is_income).reduce((t, b) => t + b.average_amount * (FREQ_PER_MONTH[b.frequency] ?? 0), 0);
+  const visible = live.filter((s) => (all ? true : s.active && !s.is_income && (!s.next_date || s.next_date >= today)));
+  const of = (...k: StreamKind[]) => visible.filter((s) => k.includes(kindOf(s)));
+  // Only a purchase from a merchant is a subscription. Loans, card payments and pay-over-time plans sit with bills;
+  // card interest and fees are what a debt costs, shown on their own with the way out (Debt), never a Cancel button.
+  const subs = of("subscription");
+  const bills = of("bill", "debt");
+  const costs = of("interest", "fee");
+  const transfers = of("transfer");
+  const income = of("income");
+  const charges = live.filter((s) => s.active && !s.is_income && kindOf(s) !== "transfer");
+  const monthly = charges.reduce((t, b) => t + b.average_amount * (FREQ_PER_MONTH[b.frequency] ?? 0), 0);
 
   return (
     <div className="grid grid-cols-1 gap-6 @5xl:grid-cols-[1.6fr_1fr] items-start">
@@ -84,6 +94,11 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
         <SubscriptionAlerts alerts={alerts} />
         <Section ctx={ctx} title="Subscriptions" rows={subs} empty="You have no subscriptions yet. Bagman spots them after a charge repeats a few times." />
         <Section ctx={ctx} title="Bills & Utilities" rows={bills} empty="You have no bills & utilities yet." />
+        {!!costs.length && (
+          <Section ctx={ctx} title="Interest & fees" rows={costs} empty=""
+            note={<>What your cards and accounts charge you. Paying the balance down is how these stop: <Link href="/debt" className="underline underline-offset-2">see Debt</Link>.</>} />
+        )}
+        {all && !!transfers.length && <Section ctx={ctx} title="Transfers" rows={transfers} empty="" />}
         {all && <Section ctx={ctx} title="Income" rows={income} empty="No recurring income found yet." />}
       </div>
 
@@ -91,7 +106,7 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
         <section className="card p-6">
           <div className="section-label">Per month</div>
           <div className="figure mt-2">{money(monthly)}</div>
-          <p className="text-sm text-muted mt-1">across {plural(streams.filter((s) => s.active && !s.is_income).length, "recurring charge")}</p>
+          <p className="text-sm text-muted mt-1">across {plural(charges.length, "recurring charge")}</p>
         </section>
         {cardBills.country.cards && !!cardBills.items.length && (
           <section className="card p-6 space-y-2">
@@ -112,12 +127,13 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   );
 }
 
-type RowCtx = { logos: Map<string | null, string>; txns: Charge[]; state?: string; advice: Map<string, Parameters<typeof BillAdvice>[0]["item"]>; money: (n: number) => string };
+type RowCtx = { logos: Map<string | null, string>; txns: Charge[]; state?: string; advice: Map<string, Parameters<typeof BillAdvice>[0]["item"]>; money: (n: number) => string; kindOf: (s: Stream) => StreamKind };
 
-function Section({ title, rows, empty, ctx: { logos, txns, state, advice, money: money0 } }: { title: string; rows: Stream[]; empty: string; ctx: RowCtx }) {
+function Section({ title, rows, empty, note, ctx: { logos, txns, state, advice, money: money0, kindOf } }: { title: string; rows: Stream[]; empty: string; note?: ReactNode; ctx: RowCtx }) {
   return (
     <div className="space-y-3">
       <div className="section-label px-1">{title}</div>
+      {note && <p className="text-sm text-muted px-1">{note}</p>}
       <section className="card overflow-hidden">
         {rows.length ? (
           rows.map((s) => (
@@ -129,11 +145,11 @@ function Section({ title, rows, empty, ctx: { logos, txns, state, advice, money:
                   {FREQ_LABEL[s.frequency] ?? s.frequency}
                   {s.next_date ? ` · next ${dayLabel(s.next_date)}` : s.last_date ? ` · last ${dayLabel(s.last_date)}` : ""}
                 </div>
-                {advice.has(s.id) && <div className="mt-1"><BillAdvice item={advice.get(s.id)!} money={money0} /></div>}
+                {advice.has(s.id) && (kindOf(s) === "subscription" || kindOf(s) === "bill") && <div className="mt-1"><BillAdvice item={advice.get(s.id)!} money={money0} /></div>}
               </div>
               <span className={`tabular font-medium ${s.is_income ? "text-good" : ""}`}>{money(s.average_amount)}</span>
               <div className="flex gap-2 justify-end basis-full @xl:basis-auto">
-                {!s.is_income && <CancelActions stream={s} kind={negotiable(s.merchant_name, categoryOf(s, txns))} state={state} />}
+                {(kindOf(s) === "subscription" || kindOf(s) === "bill") && <CancelActions stream={s} kind={negotiable(s.merchant_name, categoryOf(s, txns))} state={state} />}
                 <RecurringToggle id={s.id} active={s.active} />
               </div>
             </div>

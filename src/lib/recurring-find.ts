@@ -34,6 +34,20 @@ const ymd = (n: number) => new Date(Math.round(n) * 864e5).toISOString().slice(0
 /** "SPOTIFY USA #1234 NY" and "Spotify" become the same merchant. */
 export const cleanName = (s: string) => s.toLowerCase().replace(/[#*]\s*\w*\d\w*/g, " ").replace(/\d{3,}/g, " ").replace(/[^a-z&' ]+/g, " ").replace(/\s+/g, " ").trim();
 
+// A stream whose last charge is more than one and a half of its own gaps ago has stopped. Banks keep old copies of a
+// stream when its amount drifts (interest that shrinks each month, a price change), and their predicted next date
+// would roll forward for ever; a stopped one is retired instead, and comes back if the charges start again.
+const GAP: Record<string, number> = { WEEKLY: 7, BIWEEKLY: 14, SEMI_MONTHLY: 15, MONTHLY: 30.4, QUARTERLY: 91, ANNUALLY: 365 };
+/** The value most of these carry, ignoring blanks; ties go to the later one (the newest charge). Null when all are blank. */
+export function mostCommon<T>(xs: (T | null | undefined)[]): T | null {
+  const n = new Map<T, number>();
+  let best: T | null = null;
+  for (const x of xs) if (x != null) { n.set(x, (n.get(x) ?? 0) + 1); if (best === null || n.get(x)! >= n.get(best)!) best = x; }
+  return best;
+}
+export const isStale = (lastDate: string | null, frequency: string, today: string) =>
+  !!lastDate && !!GAP[frequency] && day(today) - day(lastDate) > GAP[frequency] * 1.5;
+
 const MONTHS: Record<string, number> = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 };
 /** Next date on or after today on this rhythm, from the last charge. Month-based ones keep their day of the month. */
 export function nextAfter(last: string, frequency: Found["frequency"], today: string) {

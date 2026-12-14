@@ -1,7 +1,9 @@
 // The Debt page's maths. Pure, so `node src/lib/debt.test.ts` runs it.
-export const isInterest = (t: { plaid_category?: string | null; name: string }) => t.plaid_category === "BANK_FEES_INTEREST_CHARGE" || /interest charge/i.test(t.name);
+// Card interest as banks name it: "INTEREST CHARGE ON PURCHASES", "Interest on Cash Advances", "Purchase interest charge".
+const INTEREST_NAME = /\binterest (charge|charged|on)\b|\b(purchase|cash advance|balance transfer) interest\b/i;
+export const isInterest = (t: { plaid_category?: string | null; name: string }) => t.plaid_category === "BANK_FEES_INTEREST_CHARGE" || INTEREST_NAME.test(t.name);
 /** A loan's payment split, as some banks post it on the loan after the payment itself: "PRINCIPAL", "INTEREST" (money in). */
-export const isSplit = (t: { amount: number; name: string }) => t.amount < 0 && /\b(principal|interest)\b/i.test(t.name) && !/interest charge/i.test(t.name);
+export const isSplit = (t: { amount: number; name: string }) => t.amount < 0 && /\b(principal|interest)\b/i.test(t.name) && !INTEREST_NAME.test(t.name);
 /** Interest paid out of a loan payment's split. Positive. */
 const splitInterest = (rows: { amount: number; name: string }[]) => rows.filter((r) => isSplit(r) && /\binterest\b/i.test(r.name)).reduce((s, r) => s - r.amount, 0);
 /** A loan's first row when it dwarfs every later one: the amount borrowed, posted as PRINCIPAL when the loan opened. Not a payment. */

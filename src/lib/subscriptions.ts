@@ -1,5 +1,6 @@
 // Price hikes, overlapping services, cancel links and bill negotiation for recurring charges.
 // Pure: no "@/" imports, so subscriptions.test.ts runs with plain node.
+import { isInterest } from "./debt.ts";
 
 export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean; category?: { key?: string | null } | null };
 export type Charge = { merchant_name: string | null; name: string; amount: number; date: string; plaid_category?: string | null };
@@ -49,6 +50,32 @@ export function isInstallment(s: Stream, txns: Charge[] = []) {
   return c.length > 0 && c.filter((t) => /^(LOAN_PAYMENTS|CREDIT_CARD_PAYMENT)/.test(t.plaid_category ?? "")).length * 2 > c.length;
 }
 
+/** What a repeating charge is. Only a "subscription" is something you bought from a merchant and could cancel, so
+ *  only it gets Cancel, card offers and subscription alerts. Interest and fees are the cost of a debt or an account,
+ *  loan and card payments are debts, transfers are your own money moving. Decided once, here, for every page. */
+export type StreamKind = "subscription" | "bill" | "debt" | "interest" | "fee" | "transfer" | "income";
+// Categories that are never a purchase from a merchant. Everything else (shopping, entertainment, services, the
+// Subscriptions category) is a purchase and can be a subscription.
+const NOT_A_PURCHASE: Record<string, StreamKind> = {
+  BANK_FEES: "fee", LOAN_PAYMENTS: "debt", CREDIT_CARD_PAYMENT: "debt", TRANSFER_IN: "transfer", TRANSFER_OUT: "transfer",
+  INCOME: "transfer", RENT_AND_UTILITIES: "bill", GOVERNMENT_AND_NON_PROFIT: "bill",
+};
+export const NOT_A_PURCHASE_KEYS = Object.keys(NOT_A_PURCHASE);
+export function streamKind(s: Stream, txns: Charge[] = []): StreamKind {
+  if (s.is_income) return "income";
+  const key = s.category?.key ?? "";
+  const c = chargesFor(s, txns);
+  // Most of its own charges filed as a bank fee (Plaid's detailed category), whatever the stream itself says.
+  const fees = c.length > 0 && c.filter((t) => (t.plaid_category ?? "").startsWith("BANK_FEES")).length * 2 > c.length;
+  if (key === "BANK_FEES" || fees || isInterest({ name: s.merchant_name })) {
+    const interest = isInterest({ name: s.merchant_name }) || (c.length > 0 && c.filter((t) => isInterest(t)).length * 2 > c.length);
+    return interest ? "interest" : "fee";
+  }
+  if (isInstallment(s, txns)) return "debt";
+  // Insurance, phone and internet are bills you keep, worth a call to lower, never a subscription to cancel.
+  return NOT_A_PURCHASE[key] ?? (negotiable(s.merchant_name, c.at(-1)?.plaid_category) ? "bill" : "subscription");
+}
+
 const perMonth = (s: Stream) => s.average_amount * (PER_MONTH[s.frequency ?? ""] ?? 1);
 // The same price: within 2%, or 50 cents for small ones.
 const sameAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.5, Math.max(Math.abs(a), Math.abs(b)) * 0.02);
@@ -72,8 +99,8 @@ export function priceHike(s: Stream, txns: Charge[]) {
 }
 
 export function subscriptionAlerts(streams: Stream[], txns: Charge[]): Alert[] {
-  // Loans and pay-over-time plans are debts with their own schedules: never a price hike or a duplicate.
-  const live = streams.filter((s) => s.active !== false && !s.is_income && !isInstallment(s, txns));
+  // Only subscriptions: loans, interest, fees and transfers have their own schedules, never a price hike or a duplicate.
+  const live = streams.filter((s) => s.active !== false && streamKind(s, txns) === "subscription");
   const alerts: Alert[] = [];
   const byName = new Map<string, Stream[]>();
   for (const s of live) byName.set(norm(s.merchant_name), [...(byName.get(norm(s.merchant_name)) ?? []), s]);

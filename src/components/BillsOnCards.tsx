@@ -6,16 +6,19 @@ import { countryOf } from "@/lib/countries";
 import { creditOf } from "@/lib/credit";
 import { getUser } from "@/lib/data";
 import { fmtFor, fmtWith } from "@/lib/format";
+import { isStale } from "@/lib/recurring-find";
+import { streamKind } from "@/lib/subscriptions";
 
 const PER_YEAR: Record<string, number> = { WEEKLY: 52, BIWEEKLY: 26, SEMI_MONTHLY: 24, MONTHLY: 12, ANNUALLY: 1 };
 // Payments that can't go on a card: loans, card payments, transfers. Rent usually costs a card fee, so it's left alone.
-const NOT_ON_A_CARD = new Set(["LOAN_PAYMENTS", "CREDIT_CARD_PAYMENT", "TRANSFER_IN", "TRANSFER_OUT"]);
+// Interest and fees are charged by the account itself: there is nothing to move to a card.
+const NOT_ON_A_CARD = new Set(["LOAN_PAYMENTS", "CREDIT_CARD_PAYMENT", "TRANSFER_IN", "TRANSFER_OUT", "BANK_FEES"]);
 const RENT = /\b(rent|apartment|apartments|property|landlord|leasing)\b/i;
 // Bank feeds leave an empty "()" on some names ("Instacart ()").
 export const billName = (name: string) => name.replace(/\s*\(\s*\)\s*$/, "");
 
 type Row = {
-  id: string; merchant_name: string; logo_url: string | null; frequency: string; average_amount: number; next_date: string | null;
+  id: string; merchant_name: string; logo_url: string | null; frequency: string; average_amount: number; last_date: string | null; next_date: string | null;
   category: { key: string } | null; account: { name: string; custom_name: string | null; official_name: string | null; mask: string | null; type: string } | null;
 };
 
@@ -28,11 +31,14 @@ export async function loadBills() {
   const money = fmtWith(fmtFor(profile)).money0;
   const [{ data: rec }, { data: credit }] = await Promise.all([
     supabase.from("recurring")
-      .select("id, merchant_name, logo_url, frequency, average_amount:home_average, next_date, category:categories(key), account:accounts(name, custom_name, official_name, mask, type)")
+      .select("id, merchant_name, logo_url, frequency, average_amount:home_average, last_date, next_date, category:categories(key), account:accounts(name, custom_name, official_name, mask, type)")
       .eq("user_id", user!.id).eq("active", true).eq("is_income", false).neq("status", "TOMBSTONED"),
     supabase.from("accounts").select("name, official_name").eq("user_id", user!.id).eq("type", "credit"),
   ]);
-  const rows = ((rec ?? []) as unknown as Row[]).filter((r) => !NOT_ON_A_CARD.has(r.category?.key ?? ""));
+  // Only what's still being charged, and only things bought (a subscription or a bill), never interest on the card itself.
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = ((rec ?? []) as unknown as Row[]).filter((r) => !NOT_ON_A_CARD.has(r.category?.key ?? "") && !isStale(r.last_date, r.frequency, today)
+    && ["subscription", "bill"].includes(streamKind({ ...r, category: r.category ?? null })));
   if (!rows.length) return { items: [], money, country };
 
   const catalogue = country.cards ? withReferrals(CARDS, referralLinks()) : [];

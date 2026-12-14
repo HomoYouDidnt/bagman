@@ -56,3 +56,6 @@ assert.equal(debtFacts([...car, row("2027-01-26", -9000, "l", "LOAN_PAYMENTS", "
 assert.deepEqual(debtFacts([...rows, row("2026-10-09", -5, "c", null, "PURCHASE INTEREST REFUND")], "c", ["2026-10"]), { interest: 20, usualPayment: 500, carrying: true });
 
 console.log("debt: ok");
+// Card interest as different banks name it, with or without Plaid's category.
+for (const name of ["Interest on Purchases", "Interest on Cash Advances", "INTEREST CHARGE ON PURCHASES", "Purchase interest charge", "Cash advance interest"]) assert.ok(isInterest({ plaid_category: null, name }), name);
+for (const name of ["Interest paid", "INTEREST", "Principal"]) assert.ok(!isInterest({ plaid_category: null, name }), name);

@@ -45,3 +45,20 @@ assert.equal(nextAfter("2026-01-31", "MONTHLY", "2026-02-10"), "2026-02-28", "sh
 assert.equal(nextAfter("2026-11-04", "BIWEEKLY", "2026-11-11"), "2026-11-18");
 assert.equal(nextAfter("2025-03-02", "ANNUALLY", "2026-11-11"), "2027-03-02");
 console.log("recurring-find: ok");
+
+// ---- Stopped streams and most-common labels ----
+import { isStale, mostCommon } from "./recurring-find.ts";
+// A bank keeps an old copy of a stream when the amount drifts: the copy last charged months ago has stopped.
+assert.equal(isStale("2026-04-24", "MONTHLY", "2026-12-14"), true, "old interest copy");
+assert.equal(isStale("2025-09-26", "MONTHLY", "2026-12-14"), true, "old card copy of a subscription");
+assert.equal(isStale("2026-11-25", "MONTHLY", "2026-12-14"), false, "charged last month");
+assert.equal(isStale("2026-10-30", "MONTHLY", "2026-12-14"), false, "45 days: one late charge isn't stopped");
+assert.equal(isStale("2026-10-20", "MONTHLY", "2026-12-14"), true, "55 days: missed a month and a half");
+assert.equal(isStale("2025-11-16", "ANNUALLY", "2026-12-14"), false, "yearly, a month late");
+assert.equal(isStale("2026-11-30", "WEEKLY", "2026-12-14"), true);
+assert.equal(isStale(null, "MONTHLY", "2026-12-14"), false, "no date: can't tell");
+assert.equal(isStale("2020-01-01", "UNKNOWN", "2026-12-14"), false, "irregular: left to the bank");
+assert.equal(mostCommon(["fees", "fun", "fun", null]), "fun");
+assert.equal(mostCommon([null, undefined]), null);
+assert.equal(mostCommon(["a", "b"]), "b", "a tie goes to the newest");
+console.log("isStale ok");

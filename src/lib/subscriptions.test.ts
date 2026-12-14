@@ -53,3 +53,35 @@ assert.deepEqual(subscriptionAlerts([s("Gym", 50), s("Gym", 50, { frequency: "AN
 assert.deepEqual(subscriptionAlerts([s("Gym", 50), s("Gym", 50.6)], []).length, 1, "a few cents apart is still the same price");
 assert.deepEqual(subscriptionAlerts([s("Netflix", 15.49), s("Netflix", 22.99)], [...netflix, tx("Netflix", 22.99, "2026-09-05")]), [], "two plans' charges don't read as a price rise");
 console.log("subscriptions: ok");
+
+// ---- What a repeating charge is (streamKind). Made-up amounts. ----
+import { NOT_A_PURCHASE_KEYS, streamKind } from "./subscriptions.ts";
+const fee = (name: string, amount: number, date: string, pfc = "BANK_FEES_INTEREST_CHARGE"): Charge => ({ merchant_name: null, name, amount, date, plaid_category: pfc });
+const cat = (key: string | null) => ({ category: key ? { key } : null });
+// Card interest: monthly, near-steady amounts, so a cadence-only detector calls it a subscription.
+const cashInterest = ["2026-08-26", "2026-09-25", "2026-10-26", "2026-11-25"].map((d, i) => fee("Interest on Cash Advances", 101.1 - i, d));
+const buyInterest = ["2026-08-26", "2026-09-25", "2026-10-26", "2026-11-25"].map((d, i) => fee("Interest on Purchases", 44.2 + i, d));
+assert.equal(streamKind(s("Interest on Cash Advances", 100, cat("BANK_FEES")), cashInterest), "interest");
+assert.equal(streamKind(s("Interest on Purchases", 45, cat("BANK_FEES")), buyInterest), "interest");
+// Even when the stream's own label is wrong or missing, its charges and its name say interest.
+assert.equal(streamKind(s("Interest on Purchases", 45, cat(null)), buyInterest), "interest");
+assert.equal(streamKind(s("Interest on Cash Advances", 100, cat("GENERAL_MERCHANDISE")), cashInterest), "interest");
+assert.equal(streamKind(s("INTEREST CHARGE ON PURCHASES", 30, cat(null))), "interest");
+// A monthly account fee is a fee, not interest and not a subscription.
+assert.equal(streamKind(s("Monthly Service Fee", 12, cat("BANK_FEES")), [fee("Monthly Service Fee", 12, "2026-11-01", "BANK_FEES_OTHER_BANK_FEES")]), "fee");
+// Sweep: every category that isn't a purchase from a merchant can never be a subscription.
+for (const key of NOT_A_PURCHASE_KEYS) assert.notEqual(streamKind(s("Some Payee", 25, cat(key))), "subscription", key);
+assert.equal(streamKind(s("Card Payment", 300, cat("CREDIT_CARD_PAYMENT"))), "debt");
+assert.equal(streamKind(s("Car Loan", 400, cat("LOAN_PAYMENTS"))), "debt");
+assert.equal(streamKind(s("AFFIRM *PAY", 33, cat("GENERAL_MERCHANDISE"))), "debt", "a lender by name");
+assert.equal(streamKind(s("Funds Transfer", 100, cat("TRANSFER_OUT"))), "transfer");
+assert.equal(streamKind(s("Power Co", 90, cat("RENT_AND_UTILITIES"))), "bill");
+assert.equal(streamKind(s("Payroll", 2000, { is_income: true, ...cat("INCOME") })), "income");
+// Real subscriptions stay subscriptions.
+for (const key of ["ENTERTAINMENT", "SUBSCRIPTION", "GENERAL_SERVICES", "GENERAL_MERCHANDISE", "PERSONAL_CARE", null]) assert.equal(streamKind(s("Streamy", 9.99, cat(key))), "subscription", String(key));
+// Interest never makes a price hike or a duplicate alert, however its amounts move.
+assert.deepEqual(subscriptionAlerts([s("Interest on Cash Advances", 100, cat("BANK_FEES")), s("Interest on Cash Advances", 97, cat("BANK_FEES")), s("Interest on Purchases", 45, cat("BANK_FEES"))], [...cashInterest, ...buyInterest, fee("Interest on Purchases", 80, "2026-12-26")]), []);
+console.log("streamKind ok");
+assert.equal(streamKind(s("ACME INSURANCE PAYMENT", 120, cat("GENERAL_SERVICES"))), "bill", "insurance is a bill");
+assert.equal(streamKind(s("Plainview Mutual", 120, cat("GENERAL_SERVICES")), [{ merchant_name: "Plainview Mutual", name: "PLAINVIEW MUTUAL", amount: 120, date: "2026-11-02", plaid_category: "GENERAL_SERVICES_INSURANCE" }]), "bill", "by the bank's detailed category");
+console.log("insurance ok");

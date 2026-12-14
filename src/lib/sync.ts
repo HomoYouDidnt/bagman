@@ -5,6 +5,7 @@ import { clientTag } from "@/lib/link-tag";
 import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
+import { mostCommon } from "@/lib/recurring-find";
 import { applyRules, RULE_COLS, type Rule } from "@/lib/rules";
 import { pairTransfers } from "@/lib/transfers";
 import { createAdminClient } from "@/utils/supabase/admin";
@@ -282,6 +283,15 @@ async function syncRecurring(
   const debt = new Set((types ?? []).filter((a) => a.type === "loan" || a.type === "credit").map((a) => a.id as string));
   streams = streams.filter(({ s, income }) => !(income && debt.has(accountId.get(s.account_id) ?? "")));
   if (!streams.length) return;
+  // A stream takes the category most of its own transactions carry in Bagman (your edits and rules included), not
+  // Plaid's label for the stream, which can call a Discord charge a transfer. Plaid's label is the fallback.
+  const txnIds = [...new Set(streams.flatMap(({ s }) => s.transaction_ids ?? []))];
+  const catOfTxn = new Map<string, string | null>();
+  for (let i = 0; i < txnIds.length; i += 500) {
+    const { data } = await db.from("transactions").select("plaid_transaction_id, category_id").eq("user_id", item.user_id).in("plaid_transaction_id", txnIds.slice(i, i + 500));
+    for (const t of data ?? []) catOfTxn.set(t.plaid_transaction_id as string, (t.category_id as string | null) ?? null);
+  }
+  const categoryFor = (s: TransactionStream) => mostCommon((s.transaction_ids ?? []).map((id) => catOfTxn.get(id) ?? null)) ?? toCat(s.personal_finance_category ?? null);
   await db.from("recurring").upsert(
     streams.map(({ s, income }) => ({
       user_id: item.user_id,
@@ -295,7 +305,7 @@ async function syncRecurring(
       next_date: s.predicted_next_date ?? null,
       is_income: income,
       status: s.status,
-      category_id: toCat(s.personal_finance_category ?? null),
+      category_id: categoryFor(s),
     })),
     { onConflict: "plaid_stream_id" },
   );
