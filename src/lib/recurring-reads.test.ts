@@ -1,6 +1,9 @@
 // Every read of a repeating charge must see your numbers, not the bank's: your amount, schedule, next date and
 // category live in my_* and win through home_average, home_frequency, home_next and home_category (migration 0044);
-// home_vouched keeps a schedule you set from being judged stopped by the bank's old last charge.
+// home_vouched keeps a schedule you set from being judged stopped by the bank's old last charge; home_active is
+// "still running" (not switched off, not removed, not past the day you said it ended: migration 0046).
+// Also guarded (0.4.5): no page picks its own window of next dates (upcoming comes from loadUpcoming, which knows
+// Affirm, planned items, moves and skips), and no file but lib/freq.ts keeps a table of schedules.
 // This fails if any page, total or AI tool reads the bank's own column instead. Run: node src/lib/recurring-reads.test.ts
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -10,7 +13,7 @@ const ROOT = join(import.meta.dirname, "..");
 // Files that work on the bank's own numbers on purpose: saving what the bank or the finder reports, and the actions
 // that write your my_* columns (they need both to show and undo a change).
 const BANK_SIDE = new Set(["lib/sync.ts", "lib/recurring-save.ts", "lib/recurring-find.ts", "lib/actions/act.ts", "app/api/demo-bank/route.ts"]);
-const MUST: Record<string, string> = { frequency: "home_frequency", average_amount: "home_average", next_date: "home_next" };
+const MUST: Record<string, string> = { frequency: "home_frequency", average_amount: "home_average", next_date: "home_next", active: "home_active" };
 
 const files: string[] = [];
 const walk = (d: string) => { for (const f of readdirSync(d)) { const p = join(d, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f) && !/\.test\.ts$/.test(f)) files.push(p); } };
@@ -22,6 +25,7 @@ const bad: string[] = [];
 for (const p of files) {
   const rel = relative(ROOT, p).replaceAll("\\", "/");
   const src = readFileSync(p, "utf8");
+  if (rel !== "lib/freq.ts" && /\{\s*WEEKLY\s*:/.test(src)) bad.push(`${rel}: keeps its own table of schedules; use lib/freq.ts`);
   if (!/from\(\s*["']recurring["']\s*\)/.test(src) || BANK_SIDE.has(rel)) continue;
   // Column lists: what each .from("recurring") reads, the literal in its select() or the constant it names.
   const lists: string[] = [];
@@ -40,12 +44,16 @@ for (const p of files) {
     for (const c of cols) {
       const [alias, src2] = c.includes(":") ? c.split(":") : [c, c];
       const col = (src2 ?? "").split("(")[0].trim();
+      // Raw "active" is fine next to ended_on: that reader ends it on the day itself (the calendar, for past months).
+      if (alias === "active" && col === "active" && /(^|,)\s*ended_on\s*(,|$)/.test(list)) continue;
       if (alias in MUST && col !== MUST[alias]) bad.push(`${rel}: "${c}" reads the bank's ${alias}; use ${alias}:${MUST[alias]}`);
       if (col === "categories" && alias.startsWith("category")) bad.push(`${rel}: "${c}" reads the bank's category; use category:home_category(...)`);
     }
   }
-  for (const f of src.matchAll(/\.(eq|gte|lte|gt|lt|order|neq|in)\(\s*["'](frequency|next_date|average_amount|category_id)["']/g))
+  for (const f of src.matchAll(/\.(eq|gte|lte|gt|lt|order|neq|in)\(\s*["'](frequency|next_date|average_amount|category_id|active)["']/g))
     bad.push(`${rel}: .${f[1]}("${f[2]}") filters on the bank's column; use its home_* twin`);
+  for (const f of src.matchAll(/\.(gte|lte|gt|lt)\(\s*["']home_next["']/g))
+    bad.push(`${rel}: .${f[1]}("home_next") picks its own upcoming window; use loadUpcoming (lib/bills-calendar-load.ts)`);
 }
 assert.deepEqual(bad, [], `\n${bad.join("\n")}`);
 assert.ok(checked >= 9, `only ${checked} column lists found: the scan has gone blind`);

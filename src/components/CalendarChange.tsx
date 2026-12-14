@@ -5,13 +5,14 @@ import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { useMoney } from "@/components/Money";
 import { act } from "@/lib/actions/client";
+import { EVERY, FREQS } from "@/lib/freq";
 
 // "Change" on one payment of the calendar: skip it, mark it paid, move it, hide it, or put it back; for a repeating
 // charge also its amount and schedule, or "I cancelled it". All through Bagman's actions, so each is logged with Undo
 // and Ask Bagman can offer the same ones. A sync never undoes them.
 export type CalItem = { item: string; date: string; on: string; name: string; amount: number; once?: string; changed?: string; today: string };
 
-const FREQS = [["WEEKLY", "Every week"], ["BIWEEKLY", "Every two weeks"], ["SEMI_MONTHLY", "Twice a month"], ["MONTHLY", "Every month"], ["ANNUALLY", "Every year"]];
+const CHOICES = FREQS.map((v) => [v, EVERY[v][0].toUpperCase() + EVERY[v].slice(1)]);
 
 export function CalendarChange({ e }: { e: CalItem }) {
   const router = useRouter();
@@ -63,7 +64,7 @@ export function CalendarChange({ e }: { e: CalItem }) {
               <input value={amt} onChange={(ev) => setAmt(ev.target.value)} placeholder={String(e.amount)} inputMode="decimal" className="input !py-1 w-24" aria-label="Amount" />
               <select value={freq} onChange={(ev) => setFreq(ev.target.value)} className="input !py-1 !w-auto" aria-label="How often">
                 <option value="">Same schedule</option>
-                {FREQS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                {CHOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
               <button className="btn text-xs" disabled={busy || (!amt && !freq)}>Save</button>
             </form>

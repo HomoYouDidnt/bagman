@@ -1,12 +1,13 @@
 // Charges and pay that repeat, found from your own transactions: works for imported statements, bank feeds and hand-added
 // accounts, which Plaid's recurring detection never sees, and catches what Plaid misses. Pure, no "@/" imports:
 // `node src/lib/recurring-find.test.ts` runs it.
+import { DAYS } from "./freq.ts";
 
 export type FindRow = { name: string; date: string; amount: number; category: string | null }; // amount > 0 = money out
 export type Found = {
   key: string; // direction + cleaned name: one stream per merchant and direction
   merchant: string;
-  frequency: "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "ANNUALLY";
+  frequency: "WEEKLY" | "BIWEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "QUARTERLY" | "ANNUALLY";
   average: number;
   last_amount: number;
   last_date: string;
@@ -17,11 +18,11 @@ export type Found = {
 };
 
 const EVERY = [
-  { frequency: "WEEKLY", days: 7, slack: 2 },
-  { frequency: "BIWEEKLY", days: 14, slack: 3 },
-  { frequency: "MONTHLY", days: 30.4, slack: 4 },
-  { frequency: "QUARTERLY", days: 91, slack: 10 },
-  { frequency: "ANNUALLY", days: 365, slack: 15 },
+  { frequency: "WEEKLY", days: DAYS.WEEKLY, slack: 2 },
+  { frequency: "BIWEEKLY", days: DAYS.BIWEEKLY, slack: 3 },
+  { frequency: "MONTHLY", days: DAYS.MONTHLY, slack: 4 },
+  { frequency: "QUARTERLY", days: DAYS.QUARTERLY, slack: 10 },
+  { frequency: "ANNUALLY", days: DAYS.ANNUALLY, slack: 15 },
 ] as const;
 // Everyday spending repeats without being a bill (the same grocery store each Saturday). Those count only when the
 // amount is the same every time, like a subscription billed through a store.
@@ -37,7 +38,6 @@ export const cleanName = (s: string) => s.toLowerCase().replace(/[#*]\s*\w*\d\w*
 // A stream whose last charge is more than one and a half of its own gaps ago has stopped. Banks keep old copies of a
 // stream when its amount drifts (interest that shrinks each month, a price change), and their predicted next date
 // would roll forward for ever; a stopped one is retired instead, and comes back if the charges start again.
-const GAP: Record<string, number> = { WEEKLY: 7, BIWEEKLY: 14, SEMI_MONTHLY: 15, MONTHLY: 30.4, QUARTERLY: 91, ANNUALLY: 365 };
 /** The value most of these carry, ignoring blanks; ties go to the later one (the newest charge). Null when all are blank. */
 export function mostCommon<T>(xs: (T | null | undefined)[]): T | null {
   const n = new Map<T, number>();
@@ -47,22 +47,49 @@ export function mostCommon<T>(xs: (T | null | undefined)[]): T | null {
 }
 /** vouched: you set its schedule or next date yourself, so it hasn't stopped whatever the bank last saw. */
 export const isStale = (lastDate: string | null, frequency: string, today: string, vouched = false) =>
-  !vouched && !!lastDate && !!GAP[frequency] && day(today) - day(lastDate) > GAP[frequency] * 1.5;
+  !vouched && !!lastDate && !!DAYS[frequency] && day(today) - day(lastDate) > DAYS[frequency] * 1.5;
 
 const MONTHS: Record<string, number> = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 };
-/** Next date on or after today on this rhythm, from the last charge. Month-based ones keep their day of the month. */
-export function nextAfter(last: string, frequency: Found["frequency"], today: string) {
+const dim = (y: number, m0: number) => new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate(); // days in month m0 (0-based, may overflow)
+const onDay = (y: number, m0: number, d: number) => { const t = new Date(Date.UTC(y, m0, 1)); return ymd(day(t.toISOString().slice(0, 10)) + Math.min(d, dim(t.getUTCFullYear(), t.getUTCMonth())) - 1); };
+/** Next date on or after today on this rhythm, after `last`. Month-based ones keep their day of the month: the 31st
+ *  becomes the 30th in a short month and goes back to the 31st after. `before`, the charge before `last` (or any date
+ *  on the same rhythm), says which day that is when `last` was squeezed to a month's end (Feb 28 after Jan 31).
+ *  Twice a month: the same two days each month (the 1st and 16th), the calendar's rule, so it never drifts. */
+export function nextAfter(last: string, frequency: Found["frequency"], today: string, before?: string | null) {
+  const [y, m, d0] = last.split("-").map(Number);
+  const b = before ? Number(before.slice(8, 10)) : 0;
+  const d = d0 === dim(y, m - 1) && b > d0 ? b : d0;
+  if (frequency === "SEMI_MONTHLY") return onDays(last, [d, d > 15 ? d - 15 : d + 15], today);
   const months = MONTHS[frequency];
-  const [y, m, d] = last.split("-").map(Number);
   for (let i = 1; ; i++) {
-    let next: string;
-    if (months) {
-      const t = new Date(Date.UTC(y, m - 1 + i * months, 1));
-      const dim = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
-      next = ymd(day(t.toISOString().slice(0, 10)) + Math.min(d, dim) - 1); // the 31st becomes the 30th in a short month
-    } else next = ymd(day(last) + i * (frequency === "WEEKLY" ? 7 : 14));
+    const next = months ? onDay(y, m - 1 + i * months, d) : ymd(day(last) + i * (frequency === "WEEKLY" ? 7 : 14));
     if (next >= today) return next;
   }
+}
+
+// The first of these days of the month after `last` and on or after today (31: the month's last day).
+function onDays(last: string, days: number[], today: string) {
+  const [y, m] = last.split("-").map(Number);
+  const sorted = [...days].sort((p, q) => p - q);
+  for (let i = 0; ; i++) for (const x of sorted) { const next = onDay(y, m - 1 + i, x); if (next > last && next >= today) return next; }
+}
+
+// Twice a month (paid the 1st and 16th) looks like every two weeks by its gaps, but its gaps run 13 to 17 days,
+// averaging over 15, and it lands on the same two days of every month; every two weeks is 14 days on the dot and
+// drifts through the month. Read as every two weeks, it gains two extra charges a year.
+// Returns its two days (the usual day of each group: a payday moved off a weekend doesn't move the next one), or null.
+function twiceAMonth(dates: string[], gaps: number[]): number[] | null {
+  if (gaps.length < 4) return null;
+  const mean = gaps.reduce((t, g) => t + g, 0) / gaps.length;
+  if (mean < 14.6 || mean > 16) return null;
+  // Month ends count as one day (the 28th to the 31st), then the days must fall in two tight groups.
+  const doms = dates.map((x) => { const [yy, mm, dd] = x.split("-").map(Number); return dd >= dim(yy, mm - 1) - 1 ? 31 : dd; }).sort((p, q) => p - q);
+  for (let k = 1; k < doms.length; k++) {
+    const a = doms.slice(0, k), z = doms.slice(k);
+    if (a[a.length - 1] - a[0] <= 4 && z[z.length - 1] - z[0] <= 4 && z[0] - a[a.length - 1] >= 8) return [mostCommon(a)!, mostCommon(z)!];
+  }
+  return null;
 }
 
 export function findRecurring(rows: FindRow[], today: string): Found[] {
@@ -82,7 +109,8 @@ export function findRecurring(rows: FindRow[], today: string): Found[] {
     if (dates.length < 2) continue;
     const gaps = dates.slice(1).map((d, i) => day(d) - day(dates[i]));
     const gap = mid(gaps);
-    const every = EVERY.find((e) => Math.abs(gap - e.days) <= e.slack);
+    const semi = twiceAMonth(dates, gaps);
+    const every = semi ? { frequency: "SEMI_MONTHLY" as const, days: 15.2, slack: 3 } : EVERY.find((e) => Math.abs(gap - e.days) <= e.slack);
     if (!every) continue;
     // Enough of a pattern: 3 for weekly to quarterly, 2 for yearly. Most gaps on the rhythm, not just the middle one.
     if (dates.length < (every.frequency === "ANNUALLY" ? 2 : 3)) continue;
@@ -106,7 +134,7 @@ export function findRecurring(rows: FindRow[], today: string): Found[] {
       average: Math.round((amounts.reduce((s, a) => s + a, 0) / amounts.length) * 100) / 100,
       last_amount: Math.abs(last.amount),
       last_date: last.date,
-      next_date: nextAfter(last.date, every.frequency, today),
+      next_date: semi ? onDays(last.date, semi, today) : nextAfter(last.date, every.frequency, today, dates.length > 1 ? dates[dates.length - 2] : null),
       is_income: last.amount < 0,
       status,
       category,

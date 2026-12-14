@@ -162,4 +162,18 @@ assert.deepEqual(linkPlans([lamp0, second, books, tea, before.find((p) => p.loan
 ]);
 // Already linked: kept, even once paid off.
 assert.deepEqual(linkPlans([books], [{ ...loans[1], id: "acc-9", affirm_loan_id: "ZZ11-AB22" }]), [{ kind: "link", loan_id: "ZZ11-AB22", account_id: "acc-9" }]);
+// 0.4.5: a refund email sent at 9 PM in New York (already the next day in UTC) and a payment the next day. The
+// refund's balance was before that payment, so the payment comes off it: $400 - $100 = $300.
+{
+  const plan = { message_id: "g1", kind: "plan", loan_id: "CCCC-DDDD", merchant: "Bike Hut", amount: 600, event_date: "2026-11-01", data: { total: 600, schedule: [{ date: "2026-12-01", amount: 100 }] } } as const;
+  const rf = parseAffirm(mail({ id: "g2", from: "Affirm <affirm-confirmation@affirm.com>", subject: "Your Bike Hut refund is here", date: "Tue, 15 Dec 2026 02:00:00 +0000", text: "## Refund details | Plan balance | $500.00 | Refund applied | -$100.00 | Remaining balance | $400.00 | Loan ID: CCCC-DDDD" }), "America/New_York")!;
+  assert.equal(rf.event_date, "2026-12-14", "the refund's day is the user's day");
+  const py = parseAffirm(mail({ id: "g3", from: "Affirm <affirm-billing@affirm.com>", subject: "You paid $100.00 on your Bike Hut plan", date: "Tue, 15 Dec 2026 14:00:00 +0000", text: "Payment amount $100.00 Payment date Dec 15, 2026 Loan ID: CCCC-DDDD" }), "America/New_York")!;
+  assert.equal(foldPlans([plan, rf, py], "2026-12-16")[0].remaining, 300);
+  // Same day both ways: the payment email before the refund email is already in the refund's balance; after it, it isn't.
+  const sameBefore = { ...py, event_date: "2026-12-14", data: { ...py.data, at: "2026-12-14T15:00:00.000Z" } };
+  const sameAfter = { ...py, event_date: "2026-12-14", data: { ...py.data, at: "2026-12-15T03:00:00.000Z" } };
+  assert.equal(foldPlans([plan, rf, sameBefore], "2026-12-16")[0].remaining, 400);
+  assert.equal(foldPlans([plan, rf, sameAfter], "2026-12-16")[0].remaining, 300);
+}
 console.log("affirm ok");

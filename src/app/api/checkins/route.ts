@@ -19,6 +19,7 @@ import { addDays, cashBalance, cashWords, isCash, type Acct } from "@/lib/insigh
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createClient } from "@/utils/supabase/server";
 import type { User } from "@supabase/supabase-js";
+import { loadUpcoming } from "@/lib/bills-calendar-load";
 
 export const maxDuration = 300;
 
@@ -75,10 +76,11 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
   const fmt = fmtWith(fmtFor(profile));
   const today = ymd(await todayDate());
   const leftP = loadLeft(supabase, userId, today).catch(() => null); // Home's and the tray's number, so all three agree
+  const dueP = loadUpcoming(supabase, userId, today, 10); // the calendar's next 10 days, as Home's Coming up
   // "Since last week": the latest review at least 5 days old, so a refresh still compares with last week.
   const [txns, { data: streams }, { data: accounts }, typical, { data: budgets }, { data: prev }, plan] = await Promise.all([
     allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", ymd(new Date(Date.now() - 180 * 864e5))).order("id").range(a, b)),
-    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_amount, next_date:home_next, is_income").eq("user_id", userId).eq("active", true),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_amount, next_date:home_next, is_income").eq("user_id", userId).eq("home_active", true),
     supabase.from("accounts").select(ACCT_COLS).eq("user_id", userId),
     typicalMonthly(supabase, userId, today),
     supabase.from("budgets").select("amount, category:categories(label)").eq("user_id", userId),
@@ -99,6 +101,7 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
   const facts = checkinFacts({
     txns: expandSplits(txns).filter(isSpend).map((t) => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null })),
     streams: (streams ?? []).map((s) => ({ ...s, average_amount: Number(s.average_amount), last_amount: s.last_amount == null ? null : Number(s.last_amount) })),
+    due: await dueP,
     cash: checking.length ? checking.reduce((s, a) => s + Number(a.current_balance ?? 0), 0) : null,
     // Available when the bank gives it, per account, else that account's balance (cashBalance in insights.ts).
     available: checking.some((a) => a.available_balance != null) ? checking.reduce((s, a) => s + Number(a.available_balance ?? a.current_balance ?? 0), 0) : null,

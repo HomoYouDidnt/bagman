@@ -1,7 +1,7 @@
 // Run: node src/lib/bills-calendar.test.ts
 import assert from "node:assert/strict";
-import { billsCalendar, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
-import { cashForecast } from "./cash-forecast.ts";
+import { billsCalendar, calLoan, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
+import { cashForecast, everydayPace } from "./cash-forecast.ts";
 import { leftThisMonth } from "./left-this-month.ts";
 
 const s = (o: Partial<CalStream>): CalStream => ({ id: o.name ?? "x", name: "X", frequency: "MONTHLY", amount: 10, last_date: "2026-11-20", next_date: "2026-12-20",
@@ -40,7 +40,7 @@ assert.deepEqual(names(dec), [
   "2026-12-01 Social Security 1450",
   "2026-12-02 Gym 5",
   "2026-12-05 Affirm 50",
-  "2026-12-05 Phone 31.5",
+  "2026-12-05 Phone 31.5 not paid yet", // due two days ago, not in the bank yet: still owed (0.4.5)
   "2026-12-09 Gym 5",
   "2026-12-16 Gym 5",
   "2026-12-17 Affirm 42.15",
@@ -159,8 +159,8 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   const once = billsCalendar([], [], "2026-12", today, [], [], [c({ id: "o1", item: "once", op: "add", on_date: null, to_date: "2026-12-18", name: "Car registration", amount: 95 })]);
   assert.deepEqual(once.events.map((e) => [e.date, e.name, e.amount, e.once]), [["2026-12-18", "Car registration", 95, true]]);
   assert.equal(cashForecast({ cash: 1000, events: once.events, today }).bills, 95);
-  // A change to a payment that isn't on the calendar (another date) changes nothing.
-  assert.equal(billsCalendar([gym], [], "2026-12", today, [], [], [c({ on_date: "2026-12-19" })]).events[0].skipped, undefined);
+  // A change to a payment that isn't on the calendar (a date weeks from any payment) changes nothing.
+  assert.equal(billsCalendar([gym], [], "2026-12", today, [], [], [c({ on_date: "2026-12-05" })]).events[0].skipped, undefined);
 }
 // Plans that start later (Affirm says when the next payment is due) put nothing on the calendar before then, and
 // count in no total before then either. Names and amounts are made up.
@@ -205,5 +205,105 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   assert.equal(billsCalendar([paused], [], "2026-12", today).events.length, 0);
   assert.equal(billsCalendar([paused], [], "2027-01", today).events.length, 0);
   assert.equal(billsCalendar([paused], [], "2027-02", today).events.length, 1);
+}
+// 0.4.5: an outside review's findings, each as the counter-example it was found with. Names and amounts are made up.
+{
+  const today = "2026-12-14";
+  const L = (o: Partial<CalLoan>): CalLoan => ({ id: "x", name: "Affirm", payment: 100, pay_day: 20, pay_match: "affirm", owed: 300, review: "yes", ...o });
+  const on = (loans: CalLoan[], month: string, t = today) => billsCalendar([], loans, month, t).events.map((e) => `${e.date} ${e.amount}${e.note ? " " + e.note : ""}`);
+  // Pay in 4 every two weeks: the lender's schedule, not one a month on the next payment's day.
+  const sofa = L({ id: "sofa", name: "Affirm: Sofa Barn", owed: 300, next: "2026-12-20", started: true,
+    schedule: [{ date: "2026-12-06", amount: 100 }, { date: "2026-12-20", amount: 100 }, { date: "2027-01-03", amount: 100 }, { date: "2027-01-17", amount: 100 }] });
+  assert.deepEqual(on([sofa], "2026-12"), ["2026-12-06 100 paid", "2026-12-20 100"]);
+  assert.deepEqual(on([sofa], "2027-01"), ["2027-01-03 100", "2027-01-17 100 last payment"]);
+  assert.deepEqual(on([sofa], "2027-02"), []);
+  // On Jan 1 (Dec 20 paid, $200 left): both January payments are still to pay.
+  const jan1 = billsCalendar([], [{ ...sofa, owed: 200, next: "2027-01-03" }], "2027-01", "2027-01-01").events;
+  assert.equal(leftThisMonth({ cash: 1000, events: jan1, today: "2027-01-01" }).bills, 200);
+  // A refund that leaves less owed than the schedule shortens its end; a last payment a few cents off is used as given.
+  assert.deepEqual(on([{ ...sofa, owed: 250 }], "2027-01"), ["2027-01-03 100", "2027-01-17 50 last payment"]);
+  const cents = L({ id: "c", owed: 100.02, next: "2027-01-05", schedule: [{ date: "2027-01-05", amount: 33.34 }, { date: "2027-02-05", amount: 33.34 }, { date: "2027-03-05", amount: 33.34 }] });
+  assert.deepEqual(on([cents], "2027-03"), ["2027-03-05 33.34 last payment"]);
+  // A schedule payment whose day passed unpaid is past due and still counted, this week; months-old, it's shown only.
+  const lateOne = billsCalendar([], [{ ...sofa, next: "2026-12-11" , schedule: [{ date: "2026-12-11", amount: 100 }, { date: "2026-12-25", amount: 100 }, { date: "2027-01-08", amount: 100 }] }], "2026-12", today).events;
+  assert.deepEqual(lateOne.map((e) => `${e.date} ${e.note ?? ""} ${e.owing ?? ""}`), ["2026-12-11 past due true", "2026-12-25  "]);
+  assert.equal(leftThisMonth({ cash: 1000, events: lateOne, today }).bills, 200);
+  // No schedule: the last payment is what's left ($250 at $100: 100, 100, 50), not a full one.
+  const plain = L({ id: "p", owed: 250, next: null });
+  assert.deepEqual(["2026-12", "2027-01", "2027-02"].flatMap((m) => on([plain], m)), ["2026-12-20 100", "2027-01-20 100", "2027-02-20 50 last payment"]);
+  assert.equal(["2026-12", "2027-01", "2027-02", "2027-03"].flatMap((m) => billsCalendar([], [plain], m, today).events).reduce((t, e) => t + e.amount, 0), 250);
+}
+{
+  const today = "2026-12-14";
+  const id = "55555555-5555-5555-5555-555555555555";
+  const power = s({ id, name: "Power Co", amount: 120, last_date: "2026-11-18", next_date: "2026-12-18", category: "RENT_AND_UTILITIES" });
+  const ch = (o: Partial<CalChange>): CalChange => ({ id: "m1", item: `s:${id}`, op: "move", on_date: "2026-12-18", to_date: "2026-12-28", name: "Power Co", amount: 120, income: false, ...o });
+  // Moved to the 28th, then the bank predicts the 17th: still one payment, on the 28th.
+  const drift = billsCalendar([{ ...power, next_date: "2026-12-17" }], [], "2026-12", today, [], [], [ch({})]).events;
+  assert.deepEqual(drift.map((e) => e.date), ["2026-12-28"]);
+  assert.equal(leftThisMonth({ cash: 1000, events: drift, today }).bills, 120);
+  // Skipped, then the bank shifts it a day: still skipped.
+  const sk = billsCalendar([{ ...power, next_date: "2026-12-17" }], [], "2026-12", today, [], [], [ch({ op: "skip", to_date: null })]).events;
+  assert.equal(sk[0].skipped, true);
+  assert.equal(leftThisMonth({ cash: 1000, events: sk, today }).bills, 0);
+  // A weekly charge: a skip lands on the nearest week only.
+  const wk = s({ id, name: "Lunch Club", frequency: "WEEKLY", amount: 12, last_date: "2026-12-10", next_date: "2026-12-17" });
+  const wks = billsCalendar([wk], [], "2026-12", today, [], [], [ch({ op: "skip", on_date: "2026-12-18", to_date: null, name: "Lunch Club", amount: 12 })]).events;
+  assert.deepEqual(wks.filter((e) => e.skipped).map((e) => e.date), ["2026-12-17"]);
+  // Quarterly bills are on the calendar, every third month on their day.
+  const water = s({ name: "County Water", frequency: "QUARTERLY", amount: 180, last_date: "2026-12-05", next_date: "2027-03-05" });
+  assert.deepEqual(["2027-01", "2027-02", "2027-03", "2027-06"].map((m) => billsCalendar([water], [], m, today).events.map((e) => e.date).join()), ["", "", "2027-03-05", "2027-06-05"]);
+  assert.equal(stale(water, "2027-03-01"), false);
+  // A bill on the 31st, seen on Jan 31 and now due Feb 28: back on the 31st in March.
+  const rent = s({ name: "Rent", amount: 1500, last_date: "2027-01-31", next_date: "2027-02-28" });
+  assert.deepEqual(["2027-02", "2027-03", "2027-04"].map((m) => billsCalendar([rent], [], m, "2027-02-01").events[0].date), ["2027-02-28", "2027-03-31", "2027-04-30"]);
+  // One really due on the 28th stays on the 28th.
+  assert.equal(billsCalendar([s({ name: "Gym28", last_date: "2027-01-28", next_date: "2027-02-28" })], [], "2027-03", "2027-02-01").events[0].date, "2027-03-28");
+  // Due yesterday, not in the bank yet: still owed (left and Still to come agree). In the bank (pending or posted): paid.
+  const phone = s({ name: "Phone", amount: 50, last_date: "2026-11-13", next_date: "2026-12-13" });
+  const owed = billsCalendar([phone], [], "2026-12", today).events;
+  assert.equal(owed[0].owing, true);
+  assert.equal(leftThisMonth({ cash: 1000, events: owed, today }).bills, 50);
+  assert.equal(cashForecast({ cash: 1000, events: owed, today }).bills, 50, "the forecast takes it out tomorrow");
+  const seenIt = billsCalendar([phone], [], "2026-12", today, [], [{ date: "2026-12-14", amount: 50, type: "depository" }]).events;
+  assert.equal(seenIt[0].owing, undefined);
+  assert.equal(leftThisMonth({ cash: 1000, events: seenIt, today }).bills, 0);
+  assert.equal(billsCalendar([{ ...phone, last_date: "2026-12-13", next_date: "2027-01-13" }], [], "2026-12", today).events[0].owing, undefined);
+  // Due today and not in yet: counted (it used to be assumed paid). Due three weeks ago: shown, not counted.
+  assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([{ ...phone, next_date: "2026-12-14" }], [], "2026-12", today).events, today }).bills, 50);
+  assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([s({ name: "Old", amount: 9, last_date: "2026-11-07", next_date: "2026-12-07", vouched: true })], [], "2026-12", "2026-12-28").events, today: "2026-12-28" }).bills, 0);
+  // A planned item hides only the bank's copy of itself: a $60 gym on the 18th isn't "Mom's phone" on the 22nd... 
+  const gym = s({ name: "Ironhaus Gym", amount: 60, last_date: "2026-12-08", next_date: "2027-01-08" });
+  const phonePlan: CalPlanned = { id: "pp", name: "Mom's phone", amount: 60, income: false, day: 22, active: true };
+  assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([gym], [], "2027-01", "2027-01-01", [phonePlan]).events, today: "2027-01-01" }).bills, 120);
+  // ...but a $300 Zelle on the 1st is your "Room share" planned for the 2nd, and one with the plan's name is it too.
+  const zelle = s({ name: "Zelle To J Smith", amount: 300, last_date: "2026-12-01", next_date: "2027-01-01" });
+  const share: CalPlanned = { id: "rs", name: "Room share", amount: 300, income: false, day: 2, active: true };
+  assert.equal(billsCalendar([zelle], [], "2027-01", "2027-01-01", [share]).events.length, 1);
+  assert.equal(billsCalendar([s({ name: "Verizon Phone", amount: 60, last_date: "2026-12-08", next_date: "2027-01-08" })], [], "2027-01", "2027-01-01", [{ ...phonePlan, name: "Phone bill" }]).events.length, 1);
+}
+{
+  // Everyday pace: a bill whose transactions a rule renamed still counts as the bill, by the bank's own text.
+  const spent = [...Array(8)].map((_, i) => ({ name: "Groceries", amount: 15 * 7, date: i }))
+    .map((x) => ({ name: x.name, amount: x.amount }))
+    .concat([{ name: "Rent", names: ["Zelle To J Smith"], amount: 1500 } as never, { name: "Rent", names: [null, "Zelle To J Smith"], amount: 1500 } as never]);
+  assert.equal(everydayPace(spent, ["Zelle To J Smith"], 56), 15);
+}
+{
+  // A loan whose next date never got copied over (a backup from before 0.4.4 restored into a newer Bagman) still starts
+  // where Affirm says: the first payment was made early, so January's isn't owed and February's is.
+  const row = { id: "pl", name: "Affirm", custom_name: "Affirm: Spa", payment: 50, pay_day: 1, pay_match: null, owed: 400, review: "yes" as const };
+  const plan = { paid: 200, status: "open", next_due: "2027-02-01", schedule: [...Array(12)].map((_, i) => ({ date: `${shiftMonth("2027-01", i)}-01`, amount: 50 })) };
+  const l = calLoan(row, [plan]);
+  assert.equal(l.next, "2027-02-01");
+  assert.equal(billsCalendar([], [l], "2027-01", "2026-12-14").events.length, 0, "January's payment was made early");
+  assert.deepEqual(billsCalendar([], [l], "2027-02", "2026-12-14").events.map((e) => `${e.date} ${e.amount}`), ["2027-02-01 50"]);
+  // Without the fallback (what 0.4.4 read from a restored backup) January shows: the counter-example this guards.
+  assert.equal(billsCalendar([], [{ ...l, next: null }], "2027-01", "2026-12-14").events.length, 1);
+  // A date you set wins; a payment you set by hand drops Affirm's schedule; a closed plan's schedule is ignored.
+  assert.equal(calLoan({ ...row, pay_next: "2027-03-01" }, [plan]).next, "2027-03-01");
+  assert.equal(calLoan({ ...row, pay_by_hand: true }, [plan]).schedule, undefined);
+  assert.equal(calLoan(row, [{ ...plan, status: "paid_off" }]).schedule, undefined);
+  assert.equal(calLoan(row, [{ ...plan, status: "paid_off" }]).next, null);
 }
 console.log("bills-calendar ok");

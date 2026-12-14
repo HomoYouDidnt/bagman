@@ -218,8 +218,10 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
   "loan.edit": async (c, a) => {
     const l = await account(c, a.loan, (x) => x.manual && x.type === "loan", "loan");
     // A new next date brings its day of the month with it, unless you gave the day too.
-    const set = Object.fromEntries(Object.entries({ pay_amount: a.payment, debt_payment: a.payment, pay_day: a.day ?? (a.next ? Number(a.next.slice(8, 10)) : undefined), pay_next: a.next, pay_match: a.match, apr: a.apr }).filter(([, v]) => v !== undefined));
+    const set: Record<string, unknown> = Object.fromEntries(Object.entries({ pay_amount: a.payment, debt_payment: a.payment, pay_day: a.day ?? (a.next ? Number(a.next.slice(8, 10)) : undefined), pay_next: a.next, pay_match: a.match, apr: a.apr }).filter(([, v]) => v !== undefined));
     if (!Object.keys(set).length) throw new Refused("Say what to change.");
+    // Your payment, day or next date wins over Affirm's mail from now on; undo puts the flag back as it was.
+    if (["pay_amount", "pay_day", "pay_next"].some((k) => k in set)) set.pay_by_hand = true;
     const before = (await ok(c.db.from("accounts").select(Object.keys(set).join(", ")).eq("id", l.id).single())) as unknown as Record<string, unknown>;
     const undo = [await upd(c, "accounts", l.id, set, before)];
     await c.db.rpc("match_loan_payments");

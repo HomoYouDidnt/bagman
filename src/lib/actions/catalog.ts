@@ -12,13 +12,14 @@
 //   ui    the app's own writes it stands for, as "File.tsx table" (a table it writes), "File.tsx rpc:name",
 //         "File.tsx meta" (your profile and settings) or "File.tsx POST /api/route".
 import { z } from "zod";
+import { EVERY, FREQS } from "../freq.ts";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a date as YYYY-MM-DD");
 const money = z.number().positive().max(9_999_999);
 const name = z.string().trim().min(1).max(80);
 // A repeating charge, a loan or planned money: its id, or its name as Bagman shows it.
 const ref = z.string().trim().min(1).max(120);
-const FREQ = z.enum(["WEEKLY", "BIWEEKLY", "SEMI_MONTHLY", "MONTHLY", "ANNUALLY"]);
+const FREQ = z.enum(FREQS);
 // A payment on the calendar: what it belongs to ("s:<id>", "l:<id>", "p:<id>", or a name) and the date it's on.
 const pay = { item: ref, date: day };
 
@@ -40,7 +41,6 @@ const when = (d: unknown) => {
   const t = new Date(`${d}T00:00:00Z`);
   return Number.isNaN(t.getTime()) ? String(d) : t.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 };
-const FREQ_WORD: Record<string, string> = { WEEKLY: "every week", BIWEEKLY: "every two weeks", SEMI_MONTHLY: "twice a month", MONTHLY: "every month", ANNUALLY: "every year" };
 
 export const ACTIONS: ActionDef[] = [
   // Repeating charges.
@@ -53,7 +53,7 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "recurring.edit", title: "Change a repeating charge", tier: "tap", ai: "run", page: "/calendar", ui: [],
     args: z.object({ stream: ref, amount: money.optional(), frequency: FREQ.optional(), next: day.optional(), category: name.optional() }).strict()
       .refine((a) => a.amount != null || a.frequency || a.next || a.category, "Say what to change."),
-    describe: (a) => `Change ${a.stream}: ${[a.amount != null && `${amt(a.amount)} a time`, a.frequency && FREQ_WORD[a.frequency], a.next && `next on ${when(a.next)}`, a.category && `category ${a.category}`].filter(Boolean).join(", ")}. A sync won't undo it.` }),
+    describe: (a) => `Change ${a.stream}: ${[a.amount != null && `${amt(a.amount)} a time`, a.frequency && EVERY[a.frequency], a.next && `next on ${when(a.next)}`, a.category && `category ${a.category}`].filter(Boolean).join(", ")}. A sync won't undo it.` }),
   def({ id: "recurring.reset", title: "Use the bank's numbers again", tier: "tap", ai: "run", page: "/calendar", ui: [],
     args: z.object({ stream: ref }).strict(),
     describe: (a) => `Drop your changes to ${a.stream} and use what the bank shows.` }),

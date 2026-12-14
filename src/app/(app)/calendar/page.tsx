@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getUser, today as userToday } from "@/lib/data";
-import { shiftMonth, type CalEvent } from "@/lib/bills-calendar";
+import { shiftMonth, stillOwed, type CalEvent } from "@/lib/bills-calendar";
 import { loadCalendar } from "@/lib/bills-calendar-load";
 import { dateLabel, money, money0, plural, ymd } from "@/lib/format";
 import { PlannedMoney, type PlannedRow } from "@/components/PlannedMoney";
@@ -34,7 +34,7 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
   const counted = cal.events.filter((e) => !e.skipped);
   const out = counted.filter((e) => e.kind !== "income");
   const total = out.reduce((s, e) => s + e.amount, 0);
-  const coming = out.filter((e) => e.date >= today && !e.done);
+  const coming = out.filter((e) => stillOwed(e, today)); // the same rule as Left this month and the forecast
   const toCome = coming.reduce((s, e) => s + e.amount, 0);
   const income = counted.filter((e) => e.kind === "income").reduce((s, e) => s + e.amount, 0);
   const byDay = new Map<string, CalEvent[]>();

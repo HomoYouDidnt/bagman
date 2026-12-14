@@ -3,15 +3,18 @@
 // Also moves a stream's next date forward once it has passed, so bills don't drop off "Coming up".
 import { allRows } from "@/lib/data";
 import { cleanName, findRecurring, isStale, nextAfter, type Found } from "@/lib/recurring-find";
+import { FREQS } from "@/lib/freq";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 const OURS = "bagman:";
-const FREQ: Record<string, Found["frequency"]> = { WEEKLY: "WEEKLY", BIWEEKLY: "BIWEEKLY", SEMI_MONTHLY: "BIWEEKLY", MONTHLY: "MONTHLY", QUARTERLY: "QUARTERLY", ANNUALLY: "ANNUALLY" };
+const known = (f: string): f is Found["frequency"] => (FREQS as readonly string[]).includes(f);
 
 type Txn = { name: string; merchant_name: string | null; amount: number; date: string; account_id: string; category: { key: string; id: string } | null; account: { type: string | null } | null };
 type Stream = { id: string; plaid_stream_id: string; merchant_name: string; is_income: boolean; frequency: string; last_date: string | null; next_date: string | null; status: string | null };
 
-export async function saveFoundRecurring(userId: string, today = new Date().toISOString().slice(0, 10)) {
+// today: the user's own date (todayIn), never UTC's: in the evening UTC is already tomorrow, and a bill due today
+// would be rolled past and vanish from Coming up.
+export async function saveFoundRecurring(userId: string, today: string) {
   const db = createAdminClient();
   const since = new Date(Date.parse(today) - 400 * 864e5).toISOString().slice(0, 10);
   const [txns, { data: streams }, { data: cats }] = await Promise.all([
@@ -34,9 +37,8 @@ export async function saveFoundRecurring(userId: string, today = new Date().toIS
   if (stopped.length) await db.from("recurring").update({ status: "TOMBSTONED" }).in("id", stopped.map((s) => s.id));
   // Plaid's predicted date can be in the past until the next charge posts: roll it forward on its own rhythm.
   for (const s of bank) {
-    const f = FREQ[s.frequency];
-    if (s.next_date && s.next_date < today && f && s.status !== "TOMBSTONED" && !stopped.includes(s))
-      await db.from("recurring").update({ next_date: nextAfter(s.next_date, f, today) }).eq("id", s.id);
+    if (s.next_date && s.next_date < today && known(s.frequency) && s.status !== "TOMBSTONED" && !stopped.includes(s))
+      await db.from("recurring").update({ next_date: nextAfter(s.next_date, s.frequency, today, s.last_date) }).eq("id", s.id);
   }
 
   const lastAccount = new Map<string, string>();

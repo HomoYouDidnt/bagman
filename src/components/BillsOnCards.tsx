@@ -8,8 +8,8 @@ import { getUser } from "@/lib/data";
 import { fmtFor, fmtWith } from "@/lib/format";
 import { isStale } from "@/lib/recurring-find";
 import { streamKind } from "@/lib/subscriptions";
+import { PER_YEAR } from "@/lib/freq";
 
-const PER_YEAR: Record<string, number> = { WEEKLY: 52, BIWEEKLY: 26, SEMI_MONTHLY: 24, MONTHLY: 12, ANNUALLY: 1 };
 // Payments that can't go on a card: loans, card payments, transfers. Rent usually costs a card fee, so it's left alone.
 // Interest and fees are charged by the account itself: there is nothing to move to a card.
 const NOT_ON_A_CARD = new Set(["LOAN_PAYMENTS", "CREDIT_CARD_PAYMENT", "TRANSFER_IN", "TRANSFER_OUT", "BANK_FEES"]);
@@ -32,7 +32,7 @@ export async function loadBills() {
   const [{ data: rec }, { data: credit }] = await Promise.all([
     supabase.from("recurring")
       .select("id, merchant_name, logo_url, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, category:home_category(key), account:accounts(name, custom_name, official_name, mask, type)")
-      .eq("user_id", user!.id).eq("active", true).eq("is_income", false).neq("status", "TOMBSTONED"),
+      .eq("user_id", user!.id).eq("home_active", true).eq("is_income", false),
     supabase.from("accounts").select("name, official_name").eq("user_id", user!.id).eq("type", "credit"),
   ]);
   // Only what's still being charged, and only things bought (a subscription or a bill), never interest on the card itself.

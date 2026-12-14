@@ -20,20 +20,20 @@ export async function POST(request: Request) {
   if (!me) return NextResponse.json({ error: "No one is signed up yet" }, { status: 409 });
   const { supabase, user } = me;
 
+  const today = dayIn(body.tz).toISOString().slice(0, 10);
   let synced: { added: number; errors: number } | null = null;
   if (body.sync !== false) {
-    const results = await syncAllForUser(user.id);
+    const results = await syncAllForUser(user.id, today);
     synced = { added: results.reduce((s, r) => s + r.added, 0), errors: results.filter((r) => r.error).length };
   }
 
-  const today = dayIn(body.tz).toISOString().slice(0, 10);
   // Affirm mail, every six hours or so, when the user connected Gmail. A failure is saved for Settings, never thrown.
   let affirm: { read: number; new_events: number } | { error: string } | null = null;
   if (body.sync !== false && readerOn()) {
     const link = await loadLink(user.id);
     const last = link?.row.last_sync_at ? Date.parse(link.row.last_sync_at) : 0;
     if (link?.box.refresh_token && Date.now() - last > 5.5 * 3600 * 1000) {
-      const r = await syncAffirm(user.id, today).catch(() => ({ error: "failed" }));
+      const r = await syncAffirm(user.id, today, fetch, body.tz).catch(() => ({ error: "failed" }));
       affirm = "error" in r ? { error: r.error } : { read: r.read, new_events: r.new_events };
     }
   }

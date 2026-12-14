@@ -17,9 +17,9 @@ import { loadStreams } from "@/lib/llm/tools/subscriptions";
 import { ESSENTIAL_KEYS, type CardOffer, type Facts } from "@/lib/plan";
 import { cancelUrl, categoryOf, negotiable, streamKind, subscriptionAlerts } from "@/lib/subscriptions";
 import { IRS, marginalRate, TAX_YEAR } from "@/lib/tax";
+import { PER_YEAR } from "@/lib/freq";
 
 type Profile = Record<string, unknown> & { country?: string; currency?: string; state?: string; match?: string; income?: string; age?: string; dependents?: string; filing?: string; work?: string; goals?: string[] };
-const PER_YEAR: Record<string, number> = { WEEKLY: 52, BIWEEKLY: 26, SEMI_MONTHLY: 24, MONTHLY: 12, ANNUALLY: 1 };
 const CATS = Object.keys(CAT_LABEL) as Cat[];
 const r2 = (n: number) => Math.round(n * 100) / 100;
 // Bagman keys, most specific first: Plaid's FOOD_AND_DRINK_GROCERIES is groceries, not dining.
@@ -55,7 +55,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
   const [cash, { streams, txns: charges }, { data: rec }, months, txns, { data: cats }, room, cards, byMonth, { data: accts }, [taxTxns, { data: held }]] = await Promise.all([
     cash0 ?? cashInsights(supabase, profile, { userId, today }),
     loadStreams(supabase, userId),
-    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, category:home_category(key)").eq("user_id", userId).eq("active", true).neq("status", "TOMBSTONED"),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, category:home_category(key)").eq("user_id", userId).eq("home_active", true),
     moneyByMonth(supabase, since),
     allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", since).order("id").range(a, b)),
     supabase.from("categories").select("id, label, key"),
@@ -159,7 +159,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
   }
 
   // The affordability gate's numbers: monthly income and spending over the last full months with data (up to 3),
-  // essentials from the same months, and cash available now (the same figure as safe to spend).
+  // essentials from the same months, and cash available now in checking and savings.
   const key = new Map((cats ?? []).map((c) => [c.id as string, c.key as string]));
   const thisMonth = today.slice(0, 7);
   const perMonth = new Map<string, { income: number; spend: number; essentials: number; cats: Map<string, number> }>();
@@ -182,7 +182,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
   const paid = await loanPayments(supabase, userId, monthStart(today, -3));
   const baseMonths = [...perMonth].filter(([, x]) => base.includes(x)).map(([m]) => m);
   const loanAvg = baseMonths.length ? baseMonths.reduce((s, m) => s + (paid.get(m) ?? 0), 0) / baseMonths.length : 0;
-  const budget = { income: r2(told ?? avg((x) => x.income)), ...(told ? { incomeTold: true } : {}), spend: r2(spendAvg + loanAvg), cash: r2(cash.safe.cash), essentials: r2((essentials > 0 ? essentials : spendAvg) + loanAvg), essentialsAll: !(essentials > 0) };
+  const budget = { income: r2(told ?? avg((x) => x.income)), ...(told ? { incomeTold: true } : {}), spend: r2(spendAvg + loanAvg), cash: r2(cash.allCash), essentials: r2((essentials > 0 ? essentials : spendAvg) + loanAvg), essentialsAll: !(essentials > 0) };
   const last = monthStart(today, -1).slice(0, 7);
   const monthRows = [last, thisMonth].flatMap((m) => { const x = perMonth.get(m); return x && (x.spend || x.income) ? [{ month: m, income: r2(x.income), spend: r2(x.spend) }] : []; });
   const now = perMonth.get(thisMonth);

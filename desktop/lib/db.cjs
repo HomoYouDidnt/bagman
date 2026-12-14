@@ -7,11 +7,18 @@ const { Pool } = require("pg");
 
 const BOOTSTRAP = readFileSync(join(__dirname, "bootstrap.sql"), "utf8");
 
+// Postgres's own "today" (current_date in home_next, home_active) is this computer's day, the same zone the app's
+// tick sends as tz. Left alone it's whatever initdb guessed when the folder was made, or UTC.
+function serverFlags(tz = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const zone = typeof tz === "string" && /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/.test(tz) ? tz : "UTC";
+  return ["-c", "listen_addresses=127.0.0.1", "-c", "max_connections=50", "-c", `timezone=${zone}`];
+}
+
 // Starts Postgres (creating it the first time), then makes sure the Supabase parts Bagman expects are there.
 // `launch` is for tests: { pgCtl, runAs } forces the pg_ctl start that an administrator gets.
 async function startDb({ dir, port, password, authenticatorPassword, onLog = () => {}, launch } = {}) {
   const { default: EmbeddedPostgres } = await import("embedded-postgres");
-  const postgresFlags = ["-c", "listen_addresses=127.0.0.1", "-c", "max_connections=50"];
+  const postgresFlags = serverFlags();
   const last = [];
   const log = (m) => { last.push(m); if (last.length > 4) last.shift(); onLog(m); };
   const pg = new EmbeddedPostgres({
@@ -121,4 +128,4 @@ async function bootstrap(pool, authenticatorPassword) {
   await pool.query(rows[0].sql);
 }
 
-module.exports = { startDb, stopDb, bootstrap, BOOTSTRAP, startWithPgCtl, watchPid, isElevated };
+module.exports = { startDb, stopDb, bootstrap, BOOTSTRAP, startWithPgCtl, watchPid, isElevated, serverFlags };

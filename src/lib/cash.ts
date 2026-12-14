@@ -4,7 +4,8 @@ import { cache } from "react";
 import { getUser, moneyByMonth, sumOf, typicalMonthly, today as userToday } from "@/lib/data";
 import { todayIn, ymd } from "@/lib/format";
 import { isContribution } from "@/lib/invest";
-import { addDays, idleCash, matchCheck, safeToSpend, type Acct, type Stream } from "@/lib/insights";
+import { addDays, cashBalance, idleCash, matchCheck, safeToSpend, type Acct, type Stream } from "@/lib/insights";
+import { loadUpcoming } from "@/lib/bills-calendar-load";
 
 // Loads what the cash insights need and runs the math. Shared by the pages and the AI tools.
 // Own accounts, streams and transactions only: a partner's shared accounts are not the viewer's cash.
@@ -14,12 +15,14 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
   const uid = opts.userId ?? (await supabase.auth.getUser()).data.user?.id;
   if (!uid) throw new Error("Not signed in");
   const start = addDays(today, -90);
-  const [{ data: accts }, { data: streams }, rows, { data: first }, typical] = await Promise.all([
+  const [{ data: accts }, { data: streams }, rows, { data: first }, typical, upcoming] = await Promise.all([
     supabase.from("accounts").select(ACCT_COLS).eq("user_id", uid),
-    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income").eq("active", true).eq("user_id", uid),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income").eq("home_active", true).eq("user_id", uid),
     moneyByMonth(supabase, start),
     supabase.from("transactions").select("date").eq("user_id", uid).gte("date", start).order("date").limit(1),
     typicalMonthly(supabase, uid, today),
+    // The calendar's next 45 days (a paycheck is rarely further off): the bills safe to spend takes off.
+    loadUpcoming(supabase, uid, today, 45),
   ]);
   const a = toHome((accts ?? []) as (Acct & { id: string; bank_balance: number | null })[]);
   const s = (streams ?? []) as Stream[];
@@ -42,7 +45,8 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
   return {
     today,
     monthlySpend,
-    safe: safeToSpend(a, s, today),
+    safe: safeToSpend(a, s, today, upcoming),
+    allCash: cashBalance(a), // checking and savings (available when given): the plan's cash on hand
     idle: idleCash(a, monthlySpend),
     typicalIncome: typical?.income ?? null,
     typical, // income and spend of a typical month (typicalMonth), null until there's enough history

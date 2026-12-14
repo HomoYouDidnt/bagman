@@ -26,17 +26,25 @@ const streams = [
   { merchant_name: "Spotify", frequency: "MONTHLY", average_amount: 11.99, last_amount: 11.99, next_date: "2026-11-05", is_income: false },
   { merchant_name: "Payroll", frequency: "BIWEEKLY", average_amount: 2000, last_amount: 2000, next_date: "2026-10-24", is_income: true },
 ];
-const f = checkinFacts({ txns, streams, cash: 1200, today });
+// Coming up comes from the calendar: Netflix you moved to the 27th, an Affirm payment the bank's list doesn't have,
+// pay (left out) and a bill past 10 days (left out).
+const due = [
+  { name: "Netflix", date: "2026-10-27", amount: 15.49, kind: "bill" },
+  { name: "Affirm: Sofa Barn", date: "2026-10-30", amount: 41.5, kind: "loan" },
+  { name: "Payroll", date: "2026-10-24", amount: 2000, kind: "income" },
+  { name: "Spotify", date: "2026-11-05", amount: 11.99, kind: "bill" },
+];
+const f = checkinFacts({ txns, streams, due, cash: 1200, today });
 
 assert.deepEqual(f.unusual.map((u) => [u.merchant, u.usual]), [["Whole Foods", 60]]);
 assert.deepEqual(f.newSubs.map((s) => s.merchant), ["Spotify"]);
 assert.deepEqual(f.priceUps, [{ merchant: "Netflix", usual: 15.49, last: 17.99 }]);
-assert.deepEqual(f.upcoming.map((u) => u.merchant), ["Netflix"], "income and bills past 10 days are left out");
-assert.equal(f.upcomingTotal, 15.49);
-assert.match(factLines(f).at(-1)!, /\$15\.49.*\$1,200\.00/);
+assert.deepEqual(f.upcoming.map((u) => `${u.date} ${u.merchant}`), ["2026-10-27 Netflix", "2026-10-30 Affirm: Sofa Barn"], "income and bills past 10 days are left out; your move and Affirm are in");
+assert.equal(f.upcomingTotal, 56.99);
+assert.match(factLines(f).at(-1)!, /\$56\.99.*\$1,200\.00/);
 
 // Too little history: nothing counts as new.
-assert.deepEqual(checkinFacts({ txns: txns.filter((t) => t.date > "2026-09-15"), streams, cash: null, today }).newSubs, []);
+assert.deepEqual(checkinFacts({ due: [], txns: txns.filter((t) => t.date > "2026-09-15"), streams, cash: null, today }).newSubs, []);
 // The e2e week: $849 spent, a month far above income, $500 checking with $0 available. It must not read as quiet.
 const busy: CheckinTxn[] = [
   { date: "2026-10-02", amount: 1056, merchant: "Dunkin'", category: "Dining & drinks" },
@@ -44,7 +52,7 @@ const busy: CheckinTxn[] = [
   { date: "2026-10-20", amount: 600, merchant: "Shop", category: "Other" },
   { date: "2026-10-23", amount: 249, merchant: "Tomorrow's row", category: "Other" }, // dated ahead of today: still this week
 ];
-const b = checkinFacts({ txns: busy, streams: [], cash: 500, available: 0, income: 3240, today });
+const b = checkinFacts({ due: [], txns: busy, streams: [], cash: 500, available: 0, income: 3240, today });
 assert.equal(b.weekSpend, 849);
 assert.equal(b.monthSpend, 7186);
 assert.equal(b.lowCash, true);
@@ -55,13 +63,13 @@ assert.match(bl[1], /\$3,946\.00 more than a typical month's income of \$3,240\.
 assert.match(bl.join(" "), /Low cash: \$0\.00 available in checking\./);
 assert.match(bl.at(-1)!, /Checking balance: \$500\.00, \$0\.00 available\./);
 // Plenty of cash and spending under income: no alarm lines.
-const calm = checkinFacts({ txns: busy.slice(2), streams: [], cash: 5000, available: 5000, income: 6000, today });
+const calm = checkinFacts({ due: [], txns: busy.slice(2), streams: [], cash: 5000, available: 5000, income: 6000, today });
 assert.equal(calm.lowCash, false);
 assert.ok(!factLines(calm).some((l) => /more than a typical|Low cash/.test(l)));
 // Safe to spend's cash (checking plus savings): $0 available in checking but $6,000 in savings is not low cash.
-const saved = checkinFacts({ txns: busy, streams: [], cash: 500, available: 0, spendable: 6000, spendableIn: "available in checking and savings", income: 3240, today });
+const saved = checkinFacts({ due: [], txns: busy, streams: [], cash: 500, available: 0, spendable: 6000, spendableIn: "available in checking and savings", income: 3240, today });
 assert.equal(saved.lowCash, false);
-const thin = checkinFacts({ txns: busy, streams: [], cash: 500, available: 0, spendable: 40, spendableIn: "available in checking and savings", income: 3240, today });
+const thin = checkinFacts({ due: [], txns: busy, streams: [], cash: 500, available: 0, spendable: 40, spendableIn: "available in checking and savings", income: 3240, today });
 assert.equal(thin.lowCash, true);
 assert.match(factLines(thin).join(" "), /Low cash: \$40\.00 available in checking and savings\./);
 assert.match(changeLines(thin, { $: (n) => usd.format(n) }).join(" "), /Low cash: \$40\.00 available in checking and savings\./);
@@ -75,7 +83,7 @@ const spent: CheckinTxn[] = [{ date: "2026-10-05", amount: 2500, merchant: "Shop
 // Left this month, Home's number (left-this-month.ts): $900 checking - $300 put on a card this month - $1,000 rent = -$400.
 const rentDay: CalEvent = { key: "r", date: "2026-10-30", name: "Rent", amount: 1000, kind: "bill" };
 const short = leftThisMonth({ cash: 900, cards: 300, cardCount: 1, events: [rentDay], today });
-const w1 = checkinFacts({ txns: spent, streams: [rent, ...streams], cash: 900, income: 3240, usualSpend: 3000, today, left: short, budgets: [{ category: "Dining & drinks", amount: 300 }, { category: "Groceries", amount: 400 }] });
+const w1 = checkinFacts({ due: [], txns: spent, streams: [rent, ...streams], cash: 900, income: 3240, usualSpend: 3000, today, left: short, budgets: [{ category: "Dining & drinks", amount: 300 }, { category: "Groceries", amount: 400 }] });
 assert.equal(w1.usualWeek, Math.round((3000 * 12) / 52 * 100) / 100);
 assert.equal(w1.leftBasis, "balance");
 assert.equal(w1.left!.left, -400, "the same number Home shows");
@@ -89,7 +97,7 @@ assert.match(tipText(w1.tips![2], { $ }), /Ask Netflix for the old price of \$15
 assert.deepEqual(trackLines(w1, $).slice(1), ["1 of 2 budgets on track. Over: Dining & drinks $400.00 of $300.00."]);
 assert.deepEqual(w1.checks, [], "no review last week, nothing to check");
 // A week later: Spotify gone, $250 more spent, checking down, Netflix back to its old price.
-const w2 = checkinFacts({
+const w2 = checkinFacts({ due: [],
   txns: [...spent, { date: "2026-10-27", amount: 250, merchant: "Shop", category: "Shopping" }], cash: 600, income: 3240, usualSpend: 3000, today: "2026-10-29", prev: w1,
   streams: [rent, { ...streams[0], last_amount: 15.49 }], budgets: [{ category: "Dining & drinks", amount: 300 }],
 });
@@ -108,13 +116,13 @@ assert.ok(!sameDollars("You could save $5,000.", cl));
 // Something left: $1,450 - $1,000 rent = $450 over the 10 days left (today included), $45 a day, so a $315 weekly
 // aim, after the other tips.
 const room = leftThisMonth({ cash: 1450, events: [rentDay], today });
-const ok = checkinFacts({ txns: spent, streams: [rent], cash: 1450, usualSpend: 3000, today, left: room });
+const ok = checkinFacts({ due: [], txns: spent, streams: [rent], cash: 1450, usualSpend: 3000, today, left: room });
 assert.equal(room.perDay, 45);
 assert.deepEqual(ok.tips!.map((t) => [t.kind, t.amount]), [["pace", 315]]);
 assert.equal(tipText(ok.tips![0], { $ }), "Keep spending under $315.00 a week until Oct 31, to stay inside what's left this month.");
 assert.equal(trackLines(ok, $)[0], "$450.00 left this month after bills and cards: safe to spend about $45.00 a day.");
 // No checking account: no number, no pace tip.
-const ni = checkinFacts({ txns: spent, streams: [rent], cash: null, usualSpend: 3000, today });
+const ni = checkinFacts({ due: [], txns: spent, streams: [rent], cash: null, usualSpend: 3000, today });
 assert.equal(ni.left, null);
 assert.ok(!ni.tips!.some((t) => t.kind === "pace"));
 assert.match(trackLines(ni, $)[0], /^No checking account found yet/);

@@ -9,7 +9,7 @@ import { leftBalances, leftThisMonth, type Left, type LeftAccount } from "@/lib/
 export async function loadLeft(supabase: SupabaseClient, uid: string, today: string): Promise<{ left: Left | null; cal: CalMonth }> {
   const [cal, { data: accounts, error }, { data: charges, error: e2 }] = await Promise.all([
     loadCalendar(supabase, uid, today.slice(0, 7), today),
-    supabase.from("accounts").select("id, type, subtype, included, balance:home_balance").eq("user_id", uid).in("type", ["depository", "credit"]),
+    supabase.from("accounts").select("id, type, subtype, included, balance:home_balance, bank:balance, available_balance").eq("user_id", uid).in("type", ["depository", "credit"]),
     supabase.from("transactions").select("account_id, amount, category:categories(kind), account:accounts!inner(type)")
       .eq("user_id", uid).eq("account.type", "credit").eq("ignored", false).gte("date", `${today.slice(0, 7)}-01`).lte("date", today),
   ]);
@@ -20,6 +20,11 @@ export async function loadLeft(supabase: SupabaseClient, uid: string, today: str
     if (Number(t.amount) < 0 && (kind == null || kind === "transfer")) continue; // a payment in; refunds still count down
     spent.set(t.account_id, (spent.get(t.account_id) ?? 0) + Number(t.amount));
   }
-  const b = leftBalances(((accounts ?? []) as (LeftAccount & { id: string })[]).map((a) => ({ ...a, spent: spent.get(a.id) ?? 0 })));
+  // Available in the home currency: the same rate as the account's balance (toHome in cash.ts).
+  type Row = LeftAccount & { id: string; bank: number | null; available_balance: number | null };
+  const b = leftBalances(((accounts ?? []) as Row[]).map((a) => ({
+    ...a, spent: spent.get(a.id) ?? 0,
+    available: a.available_balance != null && a.balance != null && a.bank ? (Number(a.available_balance) * Number(a.balance)) / Number(a.bank) : null,
+  })));
   return { cal, left: b.cash == null ? null : leftThisMonth({ cash: b.cash, cards: b.cards, cardCount: b.cardCount, events: cal.events, today }) };
 }

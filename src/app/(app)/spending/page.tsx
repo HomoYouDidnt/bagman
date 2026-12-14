@@ -64,14 +64,16 @@ function IncomeSources({ txns, range }: { txns: Txn[]; range: string }) {
 async function CustomRange({ from, to, today }: { from: string; to: string; today: string }) {
   const { supabase, user } = await getUser();
   const start = from || "2000-01-01", end = to || today;
-  const [txns, cats, savedMonths] = await Promise.all([transactionsSince(start, nextDay(end)), categories(), savedByMonth(supabase, user!.id, start, end)]);
+  // Totals and the breakdown come from the same SQL as a month (money_by_month: home currency, splits, loan rows),
+  // so a range covering one month shows that month's numbers. The rows themselves list income sources.
+  const [txns, cats, savedMonths, sums] = await Promise.all([transactionsSince(start, nextDay(end)), categories(), savedByMonth(supabase, user!.id, start, end), moneyByMonth(supabase, start, end)]);
   const spend = txns.filter(isSpend);
-  const total = sumOf(spend, (t) => t.amount);
-  const income = -sumOf(txns.filter(isIncome), (t) => t.amount);
+  const total = sumOf(sums, (r) => r.spend);
+  const income = sumOf(sums, (r) => r.income);
   const loans = sumOf(txns.filter((t) => t.category?.key === "LOAN_PAYMENTS" && t.amount > 0 && !t.ignored), (t) => t.amount);
   const saved = [...savedMonths.values()].reduce((s, n) => s + n, 0);
   const by = new Map<string, number>();
-  for (const t of spend) if (t.category_id) by.set(t.category_id, (by.get(t.category_id) ?? 0) + t.amount);
+  for (const r of sums) if (r.spend) by.set(r.category_id, (by.get(r.category_id) ?? 0) + r.spend);
   const slices = [...by].flatMap(([id, v]) => {
     const c = cats.find((x) => x.id === id);
     return c ? [{ id, label: c.label, color: c.color, icon: c.icon, v, prev: 0 }] : [];

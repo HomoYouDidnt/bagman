@@ -1,6 +1,7 @@
 // Weekly review facts, found in code so the numbers are exact. The AI only words them.
 // No "@/" imports so `node src/lib/checkins.test.ts` runs it without Next.
 import type { Left } from "./left-this-month.ts";
+import { AFTER } from "./freq.ts";
 
 // "Left this month" as check-ins saved it before Dec 9, 2026: income-based, at the usual pace.
 type OldLeft = { income: number; due: number; spent: number; rest: number; left: number };
@@ -55,7 +56,9 @@ const same = (a: string, b: string) => a.toLowerCase().includes(b.toLowerCase())
 // ponytail: fixed thresholds (2x a merchant's median, 3x a category's), tune if they flag too much or too little.
 // Rows dated after today (Plaid dates in UTC) count as this week and this month, like every page.
 export function checkinFacts(o: {
-  txns: CheckinTxn[]; streams: CheckinStream[]; cash: number | null; available?: number | null; spendable?: number | null; spendableIn?: string; income?: number | null; today: string;
+  txns: CheckinTxn[]; streams: CheckinStream[];
+  due: { name: string; date: string; amount: number; kind: string }[]; // what's still to pay, from the calendar (loadUpcoming): your changes, Affirm and planned money in
+  cash: number | null; available?: number | null; spendable?: number | null; spendableIn?: string; income?: number | null; today: string;
   usualSpend?: number | null; budgets?: { category: string; amount: number }[]; prev?: CheckinFacts | null; move?: CheckinFacts["move"];
   left?: Left | null; // loadLeft's number, so the check-in says what Home says
 }): CheckinFacts {
@@ -89,9 +92,10 @@ export function checkinFacts(o: {
     .filter((s) => s.last_amount != null && s.last_amount > s.average_amount * 1.05 && s.last_amount - s.average_amount >= 1)
     .map((s) => ({ merchant: s.merchant_name, usual: r2(s.average_amount), last: s.last_amount! }));
 
-  const upcoming = bills
-    .filter((s) => s.next_date && s.next_date >= o.today && s.next_date <= shift(o.today, 10))
-    .map((s) => ({ merchant: s.merchant_name, date: s.next_date!, amount: s.average_amount }))
+  // Coming up: the calendar's next 10 days, so the check-in lists what the Calendar page and Home list.
+  const upcoming = o.due
+    .filter((d) => d.kind !== "income" && d.date <= shift(o.today, 10))
+    .map((d) => ({ merchant: d.name, date: d.date, amount: d.amount }))
     .sort((a, b) => a.date.localeCompare(b.date));
 
   const upcomingTotal = r2(upcoming.reduce((s, u) => s + u.amount, 0));
@@ -187,7 +191,7 @@ export function factLines(f: CheckinFacts, $: (n: number) => string = (n) => usd
   const lines = [
     ...flagLines(f, $),
     ...f.unusual.map((u) => `${u.merchant} charged ${$(u.amount)} on ${day(u.date)}. ${u.vs === "merchant" ? "Usually" : "Usual for that category:"} ${$(u.usual)}.`),
-    ...f.newSubs.map((s) => `New recurring charge: ${s.merchant}, ${$(s.amount)} ${s.frequency.toLowerCase()}, first seen ${day(s.since)}.`),
+    ...f.newSubs.map((s) => `New recurring charge: ${s.merchant}, ${$(s.amount)} ${AFTER[s.frequency] ?? "each time"}, first seen ${day(s.since)}.`),
     ...f.priceUps.map((p) => `${p.merchant} went up: last charge ${$(p.last)}, usually ${$(p.usual)}.`),
     ...f.upcoming.map((u) => `${u.merchant} due ${day(u.date)}: ${$(u.amount)}.`),
   ];
@@ -199,7 +203,6 @@ export function factLines(f: CheckinFacts, $: (n: number) => string = (n) => usd
 
 type Words = { $: (n: number) => string; name?: (kind: "merchant" | "sub", n: string) => string; day?: (iso: string) => string };
 const usDay = (iso: string) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-const FREQ: Record<string, string> = { WEEKLY: "a week", BIWEEKLY: "every 2 weeks", SEMI_MONTHLY: "twice a month", MONTHLY: "a month", ANNUALLY: "a year" };
 
 /** What changed this week: spending against a usual week, odd charges, new, stopped and pricier subscriptions, checking.
  * The only part the AI may reword. Summary level passes placeholder names, rounded $ and month-only days. */
@@ -208,7 +211,7 @@ export function changeLines(f: CheckinFacts, w: Words): string[] {
   const out: string[] = [];
   if (f.weekSpend != null) out.push(`You spent ${$(f.weekSpend)} in the last 7 days${f.usualWeek ? `. A usual week is about ${$(f.usualWeek)}` : ""}.`);
   for (const u of f.unusual.slice(0, 3)) out.push(`${name("merchant", u.merchant)} charged ${$(u.amount)} this week. ${u.vs === "merchant" ? "Usually" : "Usual for that category:"} ${$(u.usual)}.`);
-  for (const n of f.newSubs) out.push(`New recurring charge: ${name("sub", n.merchant)}, ${$(n.amount)} ${FREQ[n.frequency] ?? "each time"}, first seen ${day(n.since)}.`);
+  for (const n of f.newSubs) out.push(`New recurring charge: ${name("sub", n.merchant)}, ${$(n.amount)} ${AFTER[n.frequency] ?? "each time"}, first seen ${day(n.since)}.`);
   for (const n of f.stoppedSubs ?? []) out.push(`${name("sub", n)} no longer shows as a recurring charge.`);
   for (const p of f.priceUps) out.push(`${name("sub", p.merchant)} went up: last charge ${$(p.last)}, usually ${$(p.usual)}.`);
   if (f.cashChange != null && Math.round(f.cashChange) !== 0) out.push(`Checking is ${f.cashChange > 0 ? "up" : "down"} ${$(Math.abs(f.cashChange))} since last week's review${f.cash != null ? `, at ${$(f.cash)}` : ""}.`);
@@ -242,7 +245,7 @@ export function tipText(t: Tip, w: Words): string {
   if (t.kind === "pace") return t.amount > 0 ? `Keep spending under ${$(t.amount)} a week until ${day(t.by)}.` : `Spend only on bills and essentials until ${day(t.by)}. This month is already ${$(t.over ?? 0)} past what comes in.`;
   if (t.kind === "budget") return (t.spent ?? 0) >= t.amount ? `Pause ${t.key} spending until ${day(t.by)}. It's at ${$(t.spent ?? 0)} of its ${$(t.amount)} budget.` : `Keep ${t.key} under ${$(t.amount - (t.spent ?? 0))} more until ${day(t.by)}, to stay in its ${$(t.amount)} budget.`;
   if (t.kind === "hike") return `Ask ${name("sub", t.key)} for the old price of ${$(t.amount)} before ${day(t.by)}. It went up to ${$(t.last ?? 0)}.`;
-  return `Cancel ${name("sub", t.key)} before ${day(t.by)} if you don't use it. It costs ${$(t.amount)} ${FREQ[t.freq ?? ""] ?? "each time"}.`;
+  return `Cancel ${name("sub", t.key)} before ${day(t.by)} if you don't use it. It costs ${$(t.amount)} ${AFTER[t.freq ?? ""] ?? "each time"}.`;
 }
 
 /** Last week's tip against this week's bank data. */

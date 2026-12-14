@@ -1,6 +1,7 @@
 // Price hikes, overlapping services, cancel links and bill negotiation for recurring charges.
 // Pure: no "@/" imports, so subscriptions.test.ts runs with plain node.
 import { isInterest } from "./debt.ts";
+import { AFTER, PER_MONTH } from "./freq.ts";
 
 export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean; category?: { key?: string | null } | null;
   ended_on?: string | null }; // you said you cancelled it on this day
@@ -52,7 +53,6 @@ const SERVICES: { name: string; match: RegExp; group?: string; cancel: string | 
   { name: "Audible", match: /audible/, cancel: "https://www.audible.com/account/overview" },
 ];
 
-const PER_MONTH: Record<string, number> = { WEEKLY: 52 / 12, BIWEEKLY: 26 / 12, SEMI_MONTHLY: 2, MONTHLY: 1, ANNUALLY: 1 / 12 };
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 const service = (merchant: string) => SERVICES.find((s) => s.match.test(norm(merchant)));
 export const cancelUrl = (merchant: string) => service(merchant)?.cancel ?? null;
@@ -96,6 +96,11 @@ export function streamKind(s: Stream, txns: Charge[] = []): StreamKind {
   // Insurance, phone and internet are bills you keep, worth a call to lower, never a subscription to cancel.
   return NOT_A_PURCHASE[key] ?? (negotiable(s.merchant_name, c.at(-1)?.plaid_category) ? "bill" : "subscription");
 }
+
+// What adds up to "per month" on Recurring: charges that cost money, not money moving between your own accounts,
+// and not a card's payment, whose statement is the other charges again.
+export const perMonthCharges = <S extends Stream>(streams: S[], kindOf: (s: S) => StreamKind) =>
+  streams.filter((s) => !s.is_income && kindOf(s) !== "transfer" && s.category?.key !== "CREDIT_CARD_PAYMENT");
 
 const perMonth = (s: Stream) => s.average_amount * (PER_MONTH[s.frequency ?? ""] ?? 1);
 // The same price: within 2%, or 50 cents for small ones.
@@ -175,9 +180,8 @@ export function negotiable(merchant: string, plaidCategory?: string | null): Neg
 }
 export const categoryOf = (s: Stream, txns: Charge[]) => chargesFor(s, txns).at(-1)?.plaid_category ?? null;
 
-const FREQ: Record<string, string> = { WEEKLY: "a week", BIWEEKLY: "every 2 weeks", SEMI_MONTHLY: "twice a month", MONTHLY: "a month", ANNUALLY: "a year" };
 const usd = (n: number) => `$${n.toFixed(2)}`;
-const per = (s: Stream) => `${usd(s.average_amount)} ${FREQ[s.frequency ?? ""] ?? "per charge"}`;
+const per = (s: Stream) => `${usd(s.average_amount)} ${AFTER[s.frequency ?? ""] ?? "per charge"}`;
 
 export function cancelPrompt(s: Stream) {
   const url = cancelUrl(s.merchant_name);

@@ -12,6 +12,7 @@ import { PayQuestion } from "@/components/PayQuestion";
 import { SetupCard } from "@/components/SetupCard";
 import { ShortWarning } from "@/components/ForecastCard";
 import { loadForecast } from "@/lib/cash-forecast-load";
+import { loadUpcoming } from "@/lib/bills-calendar-load";
 import { SyncButton } from "@/components/PlaidButtons";
 import { TxnList } from "@/components/TxnList";
 import { WeekCard } from "@/components/WeekCard";
@@ -74,15 +75,18 @@ export default async function Dashboard() {
   const uid = user!.id;
   const profile = user?.user_metadata?.profile;
   const now = await today(); // the user's date at UTC midnight: read it with getUTC* and ymd
-  const day = ymd(now), soon = ymd(new Date(now.getTime() + 14 * 864e5));
+  const day = ymd(now);
   const checks = (fetchChecks(supabase, uid, day) as Promise<Checks>).catch(() => ({ rows: [], total: 0 })); // starts now, beside the queries below
 
   // Own rows only: an account a partner shares is on the Accounts page, not in your totals.
-  const [{ data: recent }, { data: accounts }, { data: noRate }, { data: bills }, rows, cats] = await Promise.all([
+  const [{ data: recent }, { data: accounts }, { data: noRate }, upcoming, { data: logos }, rows, cats] = await Promise.all([
     supabase.from("transactions").select(TXN_SELECT_LIST).eq("user_id", uid).order("date", { ascending: false }).order("id").limit(5),
     supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", uid),
     supabase.rpc("fx_missing"),
-    supabase.from("recurring").select("id, merchant_name, logo_url, average_amount:home_average, next_date:home_next").eq("user_id", uid).eq("active", true).eq("is_income", false).neq("status", "TOMBSTONED").gte("home_next", day).lte("home_next", soon).order("home_next").limit(4),
+    // The calendar's next two weeks, the same list the Calendar page and the check-in show: your moves and skips,
+    // Affirm's schedule, planned money, and a bill due that hasn't come out yet.
+    loadUpcoming(supabase, uid, day, 14),
+    supabase.from("recurring").select("id, logo_url").eq("user_id", uid).not("logo_url", "is", null),
     moneyByMonth(supabase, ymd(monthStart(now))),
     categories(),
   ]);
@@ -90,6 +94,8 @@ export default async function Dashboard() {
   if (!accounts?.length) return <EmptyBank />;
 
   const txns = withAccountNames((recent ?? []) as unknown as Txn[]);
+  const logo = new Map((logos ?? []).map((r) => [`s:${r.id}`, r.logo_url as string]));
+  const bills = upcoming.filter((e) => e.kind !== "income").slice(0, 4);
   type Acct = { type: string; subtype: string | null };
   const bal = (pred: (a: Acct) => boolean) => {
     const list = accounts.filter((a) => a.included && pred(a));
@@ -157,16 +163,16 @@ export default async function Dashboard() {
         <section className="card p-5 space-y-3">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-sm text-muted">Coming up</span>
-            <Link href="/recurring" className="text-sm text-muted hover:text-ink">See all</Link>
+            <Link href="/calendar" className="text-sm text-muted hover:text-ink">See all</Link>
           </div>
-          {bills?.length ? (
+          {bills.length ? (
             <ul className="space-y-2.5">
               {bills.map((b) => (
-                <li key={b.id as string} className="flex items-center gap-3 text-sm">
-                  <Merchant name={b.merchant_name as string} logo={b.logo_url as string | null} />
-                  <span className="flex-1 min-w-0 truncate">{(b.merchant_name as string).replace(/\s*\(\s*\)\s*$/, "")}</span>
-                  <span className="text-muted shrink-0">{dateLabel(b.next_date as string, { month: "short", day: "numeric" })}</span>
-                  <span className="tabular shrink-0 w-16 text-right">{money0(Number(b.average_amount))}</span>
+                <li key={b.key} className="flex items-center gap-3 text-sm">
+                  <Merchant name={b.name} logo={logo.get(b.item ?? "") ?? null} />
+                  <span className="flex-1 min-w-0 truncate">{b.name.replace(/\s*\(\s*\)\s*$/, "")}</span>
+                  <span className="text-muted shrink-0">{b.owing ? (b.note ?? "due").replace(/^./, (c) => c.toUpperCase()) : dateLabel(b.date, { month: "short", day: "numeric" })}</span>
+                  <span className="tabular shrink-0 w-16 text-right">{money0(b.amount)}</span>
                 </li>
               ))}
             </ul>

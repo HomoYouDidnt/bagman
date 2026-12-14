@@ -2,6 +2,7 @@
 // Pure: no "@/" imports, so `node src/lib/privacy.test.ts` runs it directly.
 import { GOALS } from "./advice.ts";
 import type { Facts, Move } from "./plan.ts";
+import { AFTER } from "./freq.ts";
 
 export type AiMode = "off" | "summary" | "local";
 /** What one model call gets: nothing, a summary, or full detail (the local model in "On this Mac only"). */
@@ -160,11 +161,10 @@ const KINDS: [RegExp, string][] = [
   [/payroll|salary|paycheck|direct dep/i, "a paycheck"],
   [/adobe|software|microsoft|google workspace|openai|anthropic|github|notion/i, "a software subscription"],
 ];
-const FREQ: Record<string, string> = { WEEKLY: "a week", BIWEEKLY: "every 2 weeks", SEMI_MONTHLY: "twice a month", MONTHLY: "a month", ANNUALLY: "a year" };
 export function describeCharge(o: { merchant: string; category?: string | null; amount: number; frequency?: string | null; income?: boolean; currency?: string }) {
   const what = KINDS.find(([re]) => re.test(`${o.merchant} ${o.category ?? ""}`))?.[1] ?? (o.income ? "a regular payment in" : o.category ? `a ${o.category.toLowerCase()} charge` : "a recurring charge");
   const $ = o.currency && o.currency !== "USD" ? `${o.currency} ` : "$";
-  return `${what}, about ${$}${roundMoney(Math.abs(o.amount)).toLocaleString("en-US")} ${FREQ[o.frequency ?? ""] ?? "each time"}`;
+  return `${what}, about ${$}${roundMoney(Math.abs(o.amount)).toLocaleString("en-US")} ${AFTER[o.frequency ?? ""] ?? "each time"}`;
 }
 
 // --- Summaries of rows ---

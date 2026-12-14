@@ -1,6 +1,6 @@
 // Run: node src/lib/subscriptions.test.ts
 import assert from "node:assert/strict";
-import { isEnded, cancelPrompt, cancelUrl, isInstallment, negotiable, negotiatePrompt, priceHike, subscriptionAlerts, type Charge, type Stream } from "./subscriptions.ts";
+import { isEnded, cancelPrompt, cancelUrl, isInstallment, negotiable, negotiatePrompt, priceHike, subscriptionAlerts, type Charge, type Stream, perMonthCharges } from "./subscriptions.ts";
 
 const tx = (merchant_name: string, amount: number, date: string): Charge => ({ merchant_name, name: merchant_name.toUpperCase(), amount, date });
 const s = (merchant_name: string, average_amount = 10, more: Partial<Stream> = {}): Stream => ({ merchant_name, average_amount, frequency: "MONTHLY", ...more });
@@ -99,4 +99,18 @@ console.log("insurance ok");
   assert.equal(isEnded(q, "2026-12-07"), true);
   assert.equal(isEnded(q, "2026-12-06"), false);
   console.log("cancelled ok");
+}
+
+// 0.4.5: Recurring's per-month total leaves out a card's payment (its charges are already their own streams) and
+// transfers, and keeps loans and bills.
+{
+  const streams = [
+    { id: "n", merchant_name: "Netflix", average_amount: 15, frequency: "MONTHLY", is_income: false, category: { key: "ENTERTAINMENT" } },
+    { id: "c", merchant_name: "Card Payment", average_amount: 900, frequency: "MONTHLY", is_income: false, category: { key: "CREDIT_CARD_PAYMENT" } },
+    { id: "l", merchant_name: "Auto Loan", average_amount: 300, frequency: "MONTHLY", is_income: false, category: { key: "LOAN_PAYMENTS" } },
+    { id: "t", merchant_name: "To Savings", average_amount: 100, frequency: "MONTHLY", is_income: false, category: { key: "TRANSFER_OUT" } },
+    { id: "p", merchant_name: "Payroll", average_amount: 2000, frequency: "BIWEEKLY", is_income: true, category: { key: "INCOME" } },
+  ];
+  assert.deepEqual(perMonthCharges(streams, (s) => streamKind(s)).map((s) => s.id), ["n", "l"]);
+  console.log("per month ok");
 }

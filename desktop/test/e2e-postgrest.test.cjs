@@ -829,3 +829,99 @@ test("transactions export as a spreadsheet-safe CSV, and hide amounts masks ever
   assert.match(shown, /\$\d[\d,]*/, "switched off, the numbers come back");
   assert.doesNotMatch(shown, /\$•••/, "and nothing stays masked");
 });
+
+// 0.4.5 (migration 0046): each piece of the outside review's database fixes, against the real database.
+test("0.4.5 database fixes: a cancel dated ahead, every three months, twice a month on fixed days, hand edits kept, biweekly loan payments, a posted charge keeps its splits", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const made = { accounts: [], recurring: [] };
+  try {
+    // Postgres's own today is this computer's day (the app sends the same zone with each tick).
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    assert.equal((await q("show timezone")).rows[0].TimeZone, zone);
+
+    const rec = async (name, extra = {}) => {
+      const cols = { user_id: userId, plaid_stream_id: `e2e-0046-${name}`, merchant_name: name, frequency: "MONTHLY", average_amount: 10, is_income: false, status: "MATURE", active: true, cal_review: "yes", ...extra };
+      const keys = Object.keys(cols);
+      const id = (await q(`insert into public.recurring (${keys.join(", ")}) values (${keys.map((k, i) => `$${i + 1}${k.endsWith("date") || k === "ended_on" || k === "my_next" ? "::date" : ""}`).join(", ")}) returning id`, keys.map((k) => cols[k]))).rows[0].id;
+      made.recurring.push(id);
+      return id;
+    };
+    const day = async (n) => (await q("select (current_date + $1::int)::text d", [n])).rows[0].d;
+    const homeOf = async (id) => (await q("select public.home_active(r) active, public.home_frequency(r) freq, public.home_next(r)::text next from public.recurring r where id = $1", [id])).rows[0];
+
+    // A cancel that ends later stays on until that day, then it's off everywhere that reads home_active.
+    const later = await rec("Ends Later Gym", { ended_on: await day(10) });
+    const ended = await rec("Ended Gym", { ended_on: await day(0) });
+    assert.equal((await homeOf(later)).active, true);
+    assert.equal((await homeOf(ended)).active, false);
+    const listed = await (await rest(`/recurring?select=merchant_name&home_active=eq.true&id=in.(${later},${ended})`, { bearer: token })).json();
+    assert.deepEqual(listed.map((r) => r.merchant_name), ["Ends Later Gym"]);
+
+    // Every three months can be set by the person.
+    const water = await rec("Quarterly Water");
+    const set = await rest(`/recurring?id=eq.${water}`, { method: "PATCH", bearer: token, body: JSON.stringify({ my_frequency: "QUARTERLY" }) });
+    assert.ok(set.status < 300, await set.clone().text());
+    assert.equal((await homeOf(water)).freq, "QUARTERLY");
+
+    // Twice a month on the 5th and 20th, set four months ago: still the 5th or the 20th, not drifted by 15-day steps.
+    const start = (await q("select (date_trunc('month', current_date) - interval '4 months')::date + 4 d")).rows[0].d.toISOString().slice(0, 10);
+    const pay = await rec("Twice Pay", { is_income: true, my_frequency: "SEMI_MONTHLY", my_next: start });
+    const next = (await homeOf(pay)).next;
+    assert.ok(["05", "20"].includes(next.slice(8)), `twice a month landed on ${next}`);
+    assert.ok(next >= (await day(0)) && next <= (await day(16)), next);
+
+    // A payment the person changed on an Affirm loan survives the next Gmail read; what's owed still updates.
+    const loan = (await q(`insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, debt_payment, pay_amount, pay_day, included, affirm_loan_id)
+      values ($1, 'Affirm: Kite Barn', 'loan', true, 200, '2026-12-01', 'affirm', 50, 50, 10, true, 'KITE-0046') returning id`, [userId])).rows[0].id;
+    made.accounts.push(loan);
+    assert.equal((await q("select pay_by_hand from public.accounts where id = $1", [loan])).rows[0].pay_by_hand, false);
+    const edit = await rest(`/accounts?id=eq.${loan}`, { method: "PATCH", bearer: token, body: JSON.stringify({ pay_amount: 65, pay_day: 22 }) });
+    assert.ok(edit.status < 300, await edit.clone().text());
+    assert.equal((await q("select pay_by_hand from public.accounts where id = $1", [loan])).rows[0].pay_by_hand, true, "a person's edit marks it");
+    await q("insert into public.affirm_events (user_id, message_id, kind, loan_id, merchant, amount, event_date, data) values ($1, 'k1', 'plan', 'KITE-0046', 'Kite Barn', 200, '2026-12-01', $2)",
+      [userId, { total: 200, schedule: [1, 2, 3, 4].map((m) => ({ date: `2027-0${m}-10`, amount: 50 })) }]);
+    await q("insert into public.affirm_events (user_id, message_id, kind, loan_id, merchant, amount, event_date, data) values ($1, 'k2', 'payment', 'KITE-0046', 'Kite Barn', 50, '2027-01-10', '{}')", [userId]);
+    await require("node:util").promisify(require("node:child_process").execFile)(process.execPath, ["desktop/test/fixtures/affirm-apply.mjs"], {
+      cwd: join(__dirname, "..", ".."), encoding: "utf8", timeout: 60000, env: { ...process.env, SUPABASE_URL: GW, SERVICE_KEY: svc.serviceKey, USER_ID: userId, TODAY: "2027-01-15" } });
+    assert.deepEqual((await q("select pay_amount::float8 pay, pay_day, current_balance::float8 owed from public.accounts where id = $1", [loan])).rows[0], { pay: 65, pay_day: 22, owed: 150 });
+
+    // Pay-in-4 every two weeks: both bank payments count toward it, not every other one.
+    const bi = (await q(`insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, pay_amount, included)
+      values ($1, 'Affirm: Kite Shop', 'loan', true, 100, '2026-01-01', 'kiteshop', 25, true) returning id`, [userId])).rows[0].id;
+    made.accounts.push(bi);
+    await q("insert into public.affirm_plans (user_id, loan_id, status, schedule, account_id) values ($1, 'KITE-BI46', 'open', $2, $3)",
+      [userId, JSON.stringify(["2026-11-01", "2026-11-15", "2026-11-29", "2026-12-13"].map((date) => ({ date, amount: 25 }))), bi]);
+    const bank = (await q("insert into public.accounts (user_id, name, type, manual, plaid_account_id) values ($1, 'Sample 0046 checking', 'depository', false, 'e2e-0046-chk') returning id", [userId])).rows[0].id;
+    made.accounts.push(bank);
+    for (const [id, date] of [["e2e-0046-b1", "2026-11-01"], ["e2e-0046-b2", "2026-11-15"]])
+      await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, $4, 25, 'KITESHOP PAYMENT')", [userId, bank, id, date]);
+    await q("select public.match_loan_payments_for($1)", [userId]);
+    assert.equal((await q("select count(*)::int n from public.loan_payments where account_id = $1", [bi])).rows[0].n, 2);
+
+    // A pending charge posts under a new id: its split, receipt and hand-marked loan payment move to the posted row.
+    const txn = async (pid, amount, pending) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, pending) values ($1, $2, $3, current_date, $4, 'CORNER MARKET', $5) returning id", [userId, bank, pid, amount, pending])).rows[0].id;
+    const pend = await txn("e2e-0046-p", 50, true);
+    const cat = (await q("select id from public.categories where user_id is null and key = 'GROCERIES'")).rows[0]?.id ?? null;
+    await q("insert into public.transaction_splits (user_id, transaction_id, amount, category_id) values ($1, $2, 20, $3)", [userId, pend, cat]);
+    const receipt = (await q("insert into public.receipts (user_id, source, merchant, amount, transaction_id, matched) values ($1, 'upload', 'Corner Market', 50, $2, 'hand') returning id", [userId, pend])).rows[0].id;
+    await q("insert into public.loan_payments (transaction_id, account_id, user_id, by_hand) values ($1, $2, $3, true)", [pend, bi, userId]);
+    const post = await txn("e2e-0046-q", 52, false);
+    assert.equal((await q("select public.carry_pending($1, $2::jsonb) n", [userId, JSON.stringify([{ pending: "e2e-0046-p", posted: "e2e-0046-q" }])])).rows[0].n, 1);
+    await q("delete from public.transactions where id = $1", [pend]);
+    assert.equal((await q("select count(*)::int n from public.transaction_splits where transaction_id = $1", [post])).rows[0].n, 1);
+    assert.equal((await q("select transaction_id from public.receipts where id = $1", [receipt])).rows[0].transaction_id, post);
+    assert.equal((await q("select count(*)::int n from public.loan_payments where transaction_id = $1 and by_hand", [post])).rows[0].n, 1);
+    await q("delete from public.receipts where id = $1", [receipt]);
+
+    // Every table that points at a transaction is one carry_pending moves; a new one fails here until it's added.
+    const refs = (await q(`select c.conrelid::regclass::text t from pg_constraint c where c.contype = 'f' and c.confrelid = 'public.transactions'::regclass order by 1`)).rows.map((r) => r.t);
+    const body = (await q("select prosrc from pg_proc where proname = 'carry_pending'")).rows[0].prosrc;
+    for (const t of refs) assert.ok(body.includes(t), `${t} points at transactions but carry_pending doesn't move it`);
+    assert.deepEqual(refs, ["loan_payments", "receipts", "transaction_splits"]);
+  } finally {
+    await q("delete from public.affirm_events where user_id = $1 and loan_id = 'KITE-0046'", [userId]);
+    await q("delete from public.affirm_plans where user_id = $1 and loan_id in ('KITE-0046', 'KITE-BI46')", [userId]);
+    if (made.recurring.length) await q("delete from public.recurring where id = any($1)", [made.recurring]);
+    if (made.accounts.length) await q("delete from public.accounts where id = any($1)", [made.accounts]);
+  }
+});

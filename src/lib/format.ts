@@ -1,4 +1,5 @@
 import { countryOf } from "./countries.ts";
+import { LABEL, PER_MONTH } from "./freq.ts";
 
 // How money and dates print: the user's home currency and their country's locale. Server pages get it per
 // request (setFmtScope in data.ts), client components from useMoney (components/Money.tsx). Default: US dollars.
@@ -78,21 +79,8 @@ export const monthStart = (d: Date, offset = 0) => new Date(Date.UTC(d.getUTCFul
 export const monthLabel = (d: Date, f = scope()) => dateLabel(d, { month: "short" }, f);
 export const dayLabel = (iso: string, f = scope()) => dateLabel(iso, { weekday: "short", month: "short", day: "numeric" }, f);
 
-export const FREQ_PER_MONTH: Record<string, number> = {
-  WEEKLY: 52 / 12,
-  BIWEEKLY: 26 / 12,
-  SEMI_MONTHLY: 2,
-  MONTHLY: 1,
-  ANNUALLY: 1 / 12,
-};
-export const FREQ_LABEL: Record<string, string> = {
-  WEEKLY: "Weekly",
-  BIWEEKLY: "Every 2 weeks",
-  SEMI_MONTHLY: "Twice a month",
-  MONTHLY: "Monthly",
-  ANNUALLY: "Yearly",
-  UNKNOWN: "Irregular",
-};
+export const FREQ_PER_MONTH = PER_MONTH;
+export const FREQ_LABEL: Record<string, string> = { ...LABEL, UNKNOWN: "Irregular" };
 
 // Raw bank descriptions ("PURCHASE AUTHORIZED ON 05/27 ROYAL FARMS 100 ... CARD 44") -> "Royal Farms".
 const NOISE = /\b(purchase authorized on|pos purchase|purchase-sig|visa purchase|debit card purchase|recurring payment|ach (debit|credit)|card \d+|ppd id|web id|inc)\b|\b\d{2}\/\d{2}\b|#\s*\d+|\b\d+\b/gi;

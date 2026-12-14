@@ -12,7 +12,7 @@ import { SubscriptionAlerts } from "@/components/SubscriptionAlerts";
 import { allRows, getUser, today as userToday } from "@/lib/data";
 import { dayLabel, FREQ_LABEL, FREQ_PER_MONTH, money, plural, ymd } from "@/lib/format";
 import { isStale } from "@/lib/recurring-find";
-import { categoryOf, isEnded, negotiable, streamKind, subscriptionAlerts, type Charge, type StreamKind } from "@/lib/subscriptions";
+import { categoryOf, isEnded, negotiable, perMonthCharges, streamKind, subscriptionAlerts, type Charge, type StreamKind } from "@/lib/subscriptions";
 
 type Stream = {
   id: string;
@@ -37,7 +37,7 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const now = await userToday();
   const today = ymd(now);
   // Own streams and charges only; a partner's shared recurring charges are not yours to pay or cancel.
-  const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, ended_on, category:home_category(key, label, color, icon)";
+  const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active:home_active, ended_on, category:home_category(key, label, color, icon)";
   const q = (cols: string) => supabase.from("recurring").select(cols).eq("user_id", uid).neq("status", "TOMBSTONED").order("home_next", { ascending: true, nullsFirst: false });
   const { data, error } = await q(SEL);
   if (error) throw new Error(error.message);
@@ -83,7 +83,9 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const costs = of("interest", "fee");
   const transfers = of("transfer");
   const income = of("income");
-  const charges = live.filter((s) => s.active && !s.is_income && kindOf(s) !== "transfer");
+  // A card payment is the card's statement: the charges on it are already their own streams, so adding the payment
+  // would count them twice (perMonthCharges in lib/subscriptions; its test pins this).
+  const charges = perMonthCharges(live.filter((s) => s.active), kindOf);
   const monthly = charges.reduce((t, b) => t + b.average_amount * (FREQ_PER_MONTH[b.frequency] ?? 0), 0);
 
   return (

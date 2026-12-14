@@ -61,7 +61,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ url: authUrl({ clientId: link.box.client_id, redirect, state, challenge }) });
   }
   if (body.action === "sync") {
-    const r = await syncAffirm(m.user.id, todayIn(await userTz()));
+    const tz = await userTz();
+    const r = await syncAffirm(m.user.id, todayIn(tz), fetch, tz);
     return NextResponse.json(r, { status: "error" in r ? 502 : 200 });
   }
   if (body.action === "disconnect") {

@@ -3,13 +3,12 @@ import { AskButton } from "@/components/Assistant";
 import { BudgetEditor, type BudgetCat } from "@/components/BudgetEditor";
 import { EmptyBank } from "@/components/EmptyBank";
 import { budgetContext, median, monthList, suggest, type MonthSpend } from "@/lib/budget";
-import { categories, getUser, isSpend, moneyByMonth, sumOf, today, transactionsSince, typicalMonthly } from "@/lib/data";
+import { categories, getUser, moneyByMonth, sumOf, today, typicalMonthly } from "@/lib/data";
 import { monthStart, ymd } from "@/lib/format";
 
 // Budgets: tracked against this month with a pace marker. Suggestions come from the full months of data (up to 3, the
 // ones the typical month uses), the middle value per category, never below this month's spending so far. Income is the typical month every page shows (typicalMonthly).
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
 
 export default async function Budgets({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
   const sp = await searchParams;
@@ -53,10 +52,11 @@ export default async function Budgets({ searchParams }: { searchParams: Promise<
   });
   // Custom dates: spend per category in the range, added up from the transactions. An open start begins at the first one.
   const end = to || ymd(now);
-  const rangeTxns = from || to ? (await transactionsSince(from || "2000-01-01", nextDay(end))).filter(isSpend) : [];
+  // The same SQL totals as a month (home currency, split parts in their own categories).
+  const rangeRows = from || to ? await moneyByMonth(supabase, from || "2000-01-01", end) : [];
   const range = from || to ? {
-    from, to, start: from || rangeTxns.map((t) => t.date).sort()[0] || end, end,
-    spent: rangeTxns.reduce<Record<string, number>>((m, t) => (t.category_id ? { ...m, [t.category_id]: (m[t.category_id] ?? 0) + t.amount } : m), {}),
+    from, to, start: from || rangeRows.filter((r) => r.spend || r.income).map((r) => r.month).sort()[0]?.slice(0, 10) || end, end,
+    spent: rangeRows.reduce<Record<string, number>>((m, r) => (r.spend ? { ...m, [r.category_id]: (m[r.category_id] ?? 0) + r.spend } : m), {}),
   } : null;
   const budgets = Object.fromEntries((saved.data ?? []).map((b) => [b.category_id, Number(b.amount)]));
 

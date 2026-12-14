@@ -8,7 +8,7 @@ export type Stream = { merchant_name: string; frequency: string; average_amount:
 export const HYSA_APY = 0.04; // a typical high-yield savings rate
 export const BANK_APY = 0.005; // a typical big-bank savings rate
 export const TAKE_HOME = 0.75; // take-home as a share of gross pay, rough for tax and benefits
-const PER_YEAR: Record<string, number> = { WEEKLY: 52, BIWEEKLY: 26, SEMI_MONTHLY: 24, MONTHLY: 12, ANNUALLY: 1 };
+import { PER_YEAR } from "./freq.ts";
 
 export const addDays = (iso: string, n: number) => new Date(Date.parse(iso + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
@@ -60,28 +60,31 @@ export function toldMonthly(pay?: { amount?: number; every?: string } | null) {
 // Regular income that isn't interest or dividends.
 export const isPaycheck = (s: Stream) => s.is_income && s.frequency in PER_YEAR && !/interest|intrst|dividend/i.test(s.merchant_name);
 
-// Cash minus the bills due before the next paycheck (or the next 14 days when no paycheck is found).
-// ponytail: each bill counts once, so a weekly bill due twice in the window is undercounted.
-export function safeToSpend(accts: Acct[], streams: Stream[], today: string) {
-  const cash = cashBalance(accts);
-  const next = streams.filter((s) => isPaycheck(s) && s.next_date && s.next_date >= today).map((s) => s.next_date!).sort()[0];
-  const payday = next ?? addDays(today, 14);
-  const bills = streams
-    .filter((s) => !s.is_income && s.next_date && s.next_date >= today && s.next_date < payday)
-    .map((s) => ({ name: s.merchant_name, date: s.next_date!, amount: Number(s.average_amount) }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const due = sum(bills.map((b) => b.amount));
-  return { cash, current: cashCurrent(accts), ...cashWords(accts), payday, paydayGuessed: !next, bills, due, safe: cash - due };
-}
+// Everyday money: included checking-type accounts (not savings, not a CD). "Left this month" and safe to spend both
+// start from this, so Home and Ask Bagman never disagree about what's in the bank.
+export const isChecking = (a: { type: string; subtype: string | null; included: boolean | null }) =>
+  !!a.included && a.type === "depository" && a.subtype !== "savings" && a.subtype !== "cd";
+// What's in checking: the bank's available balance when it gives one (pending charges already taken off, so a bill
+// that's pending isn't counted twice), else the current balance.
+export const checkingCash = (accts: Acct[]) => sum(accts.filter(isChecking).map((a) => Number(a.available_balance ?? a.current_balance ?? 0)));
 
-// Bills still due from today to the last day of the month. A weekly or every-two-weeks bill counts each time it lands.
-const STEP_DAYS: Record<string, number> = { WEEKLY: 7, BIWEEKLY: 14, SEMI_MONTHLY: 15 };
-export function billsDueThisMonth(streams: Stream[], today: string) {
-  const end = today.slice(0, 8) + String(new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7), 0)).getUTCDate()).padStart(2, "0");
-  const out: { name: string; date: string; amount: number }[] = [];
-  for (const s of streams.filter((s) => !s.is_income && s.next_date && s.next_date >= today))
-    for (let d = s.next_date!; d <= end; d = addDays(d, STEP_DAYS[s.frequency] ?? 99)) out.push({ name: s.merchant_name, date: d, amount: Number(s.average_amount) });
-  return out.sort((a, b) => a.date.localeCompare(b.date));
+// One bill or paycheck still to come, from the calendar (loadUpcoming): your changes, Affirm's schedule and planned money in.
+export type Due = { name: string; date: string; amount: number; kind: "bill" | "loan" | "income" };
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+// Checking minus every bill, loan and card payment on the calendar before the next paycheck (or the next 14 days when
+// no paycheck is found). A weekly bill counts each time it lands; one due and not in the bank yet counts too.
+export function safeToSpend(accts: Acct[], streams: Stream[], today: string, upcoming: Due[]) {
+  const cash = checkingCash(accts);
+  const pays = new Set(streams.filter(isPaycheck).map((s) => norm(s.merchant_name)));
+  const next = upcoming.filter((e) => e.kind === "income" && e.date > today && pays.has(norm(e.name))).map((e) => e.date).sort()[0]
+    ?? streams.filter((s) => isPaycheck(s) && s.next_date && s.next_date > today).map((s) => s.next_date!).sort()[0];
+  const payday = next ?? addDays(today, 14);
+  const bills = upcoming.filter((e) => e.kind !== "income" && e.date < payday).map((e) => ({ name: e.name, date: e.date, amount: e.amount }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const due = Math.round(sum(bills.map((b) => b.amount)) * 100) / 100;
+  const checking = accts.filter(isChecking);
+  return { cash, current: sum(checking.map((a) => Number(a.current_balance ?? 0))), where: "checking", available: checking.some((a) => a.available_balance != null),
+    savings: cashBalance(accts) - cash, payday, paydayGuessed: !next, bills, due, safe: Math.round((cash - due) * 100) / 100 };
 }
 
 // Cash above `months` of average spending, and what it would earn per year.

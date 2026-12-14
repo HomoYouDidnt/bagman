@@ -44,6 +44,21 @@ assert.equal(nextAfter("2026-10-01", "MONTHLY", "2026-11-11"), "2026-12-01");
 assert.equal(nextAfter("2026-01-31", "MONTHLY", "2026-02-10"), "2026-02-28", "short month");
 assert.equal(nextAfter("2026-11-04", "BIWEEKLY", "2026-11-11"), "2026-11-18");
 assert.equal(nextAfter("2025-03-02", "ANNUALLY", "2026-11-11"), "2027-03-02");
+// 0.4.5. Paid the 1st and 16th: twice a month, not every two weeks, and its next dates stay on the 1st and 16th.
+const semi = ["2026-08-01", "2026-08-17", "2026-09-01", "2026-09-16", "2026-10-01", "2026-10-16", "2026-11-02"].map((date) => ({ name: "Acme Payroll", date, amount: -1500, category: "INCOME_WAGES" }));
+const sf = findRecurring(semi, today);
+assert.equal(sf[0].frequency, "SEMI_MONTHLY");
+assert.equal(sf[0].next_date, "2026-11-16");
+assert.equal(nextAfter("2026-11-16", "SEMI_MONTHLY", "2026-11-20"), "2026-12-01");
+assert.equal(nextAfter("2026-12-01", "SEMI_MONTHLY", "2027-01-20"), "2027-02-01");
+// Every two weeks stays every two weeks: 14 days on the dot, drifting through the month.
+const bi = [...Array(7)].map((_, i) => ({ name: "Acme Payroll", date: new Date(Date.UTC(2026, 7, 7 + i * 14)).toISOString().slice(0, 10), amount: -1500, category: "INCOME_WAGES" }));
+assert.equal(findRecurring(bi, today)[0].frequency, "BIWEEKLY");
+// A bill on the 31st squeezed to Feb 28 goes back to the 31st (the charge before says which day it is).
+assert.equal(nextAfter("2027-02-28", "MONTHLY", "2027-03-01", "2027-01-31"), "2027-03-31");
+assert.equal(nextAfter("2027-02-28", "MONTHLY", "2027-03-01", "2027-01-28"), "2027-03-28", "one really on the 28th stays there");
+const rent31 = ["2026-10-31", "2026-11-30", "2026-12-31", "2027-01-31", "2027-02-28"].map((date) => ({ name: "Rent Co", date, amount: 1500, category: "RENT_AND_UTILITIES" }));
+assert.equal(findRecurring(rent31, "2027-03-01")[0].next_date, "2027-03-31");
 console.log("recurring-find: ok");
 
 // ---- Stopped streams and most-common labels ----

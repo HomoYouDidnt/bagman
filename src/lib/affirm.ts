@@ -9,6 +9,8 @@
 //   payoff   "Awesome, you're all done!": the last payment
 // Only mail Gmail says Affirm really signed (DKIM) is read at all; see signedByAffirm.
 
+import { todayIn } from "./format.ts";
+
 export type Mail = { id: string; subject: string; from: string; date: string; text: string; auth?: string };
 export type Kind = "plan" | "payment" | "autopay" | "refund" | "payoff" | "other";
 export type Entry = { date: string; amount: number };
@@ -22,6 +24,7 @@ export type AffirmEvent = {
   data: {
     total?: number; finance_charge?: number; schedule?: Entry[];
     next_amount?: number; next_due?: string; remaining?: number; per_payment?: number; payments?: number;
+    at?: string; // when the email was sent (ISO), so two emails on one day keep their order
   };
 };
 
@@ -93,12 +96,14 @@ function schedule(t: string): Entry[] {
 const first = (re: RegExp, t: string) => re.exec(t)?.[1];
 
 /** One email into one event. Returns null for mail that isn't from Affirm or wasn't signed by it. */
-export function parseAffirm(mail: Mail): AffirmEvent | null {
+export function parseAffirm(mail: Mail, tz?: string | null): AffirmEvent | null {
   if (!fromAffirm(mail.from) || !signedByAffirm(mail.auth)) return null;
   const t = flatten(mail.text);
   const subject = flatten(mail.subject);
-  const sent = mail.date && !Number.isNaN(Date.parse(mail.date)) ? new Date(mail.date).toISOString().slice(0, 10) : null;
-  const base = { message_id: mail.id, loan_id: loanId(t), merchant: null, amount: null, event_date: sent, data: {} } as AffirmEvent;
+  // The day the email was sent on the user's own calendar (an evening email in New York is already tomorrow in UTC).
+  const when = mail.date && !Number.isNaN(Date.parse(mail.date)) ? new Date(mail.date) : null;
+  const sent = when ? todayIn(tz, when) : null;
+  const base = { message_id: mail.id, loan_id: loanId(t), merchant: null, amount: null, event_date: sent, data: when ? { at: when.toISOString() } : {} } as AffirmEvent;
   const next = (e: AffirmEvent) => {
     const m = new RegExp(`next payment of ${MONEY} is due on ${DATE}`, "i").exec(t);
     if (m) { e.data.next_amount = money(m[1]) ?? undefined; e.data.next_due = isoDate(m[2]) ?? undefined; }
@@ -116,7 +121,7 @@ export function parseAffirm(mail: Mail): AffirmEvent | null {
     const sched = schedule(t);
     if (!base.loan_id || amount == null) return { ...base, kind: "other" };
     return { ...base, kind: "plan", merchant: cleanMerchant(merchant), amount,
-      data: { ...(total != null ? { total } : {}), ...(fc != null ? { finance_charge: fc } : {}), schedule: sched } };
+      data: { ...base.data, ...(total != null ? { total } : {}), ...(fc != null ? { finance_charge: fc } : {}), schedule: sched } };
   }
   if (/^Awesome, you're all done/i.test(subject) || /Final payment amount/i.test(t)) {
     const amount = money(first(new RegExp(`Final payment amount:?\\s+${MONEY}`, "i"), t));
@@ -138,12 +143,12 @@ export function parseAffirm(mail: Mail): AffirmEvent | null {
   if (refund) {
     const applied = money(first(new RegExp(`Refund applied:?\\s+${MONEY}`, "i"), t));
     const remaining = money(first(new RegExp(`Remaining balance:?\\s+${MONEY}`, "i"), t));
-    return { ...base, kind: "refund", merchant: cleanMerchant(refund[1]), amount: applied, data: remaining != null ? { remaining } : {} };
+    return { ...base, kind: "refund", merchant: cleanMerchant(refund[1]), amount: applied, data: { ...base.data, ...(remaining != null ? { remaining } : {}) } };
   }
   const approved = /^Your payment plan at (.+?) is approved/i.exec(subject);
   if (approved) {
     const m = new RegExp(`${MONEY} every month for (\\d+) months`, "i").exec(t);
-    return { ...base, kind: "other", merchant: cleanMerchant(approved[1]), data: m ? { per_payment: money(m[1]) ?? undefined, payments: Number(m[2]) } : {} };
+    return { ...base, kind: "other", merchant: cleanMerchant(approved[1]), data: { ...base.data, ...(m ? { per_payment: money(m[1]) ?? undefined, payments: Number(m[2]) } : {}) } };
   }
   return { ...base, kind: "other" };
 }
@@ -171,6 +176,14 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
  * the total of payments less every payment email; a payoff email makes it 0. A plan with no loan-details email (older
  * than the search) is "unknown": paid amounts are kept but no balance is guessed.
  */
+// A payment counts against a refund's balance only if it came after the refund: a later day, or the same day and a
+// later email (sent time when both have one, else the order the list is in). Equal dates are the common case, since
+// Affirm sends both on the day the money moves.
+const after = (p: AffirmEvent, r: AffirmEvent) => {
+  const a = p.event_date ?? "", b = r.event_date ?? "";
+  if (a !== b) return a > b;
+  return p.data.at && r.data.at ? p.data.at > r.data.at : p.message_id > r.message_id;
+};
 export function foldPlans(events: AffirmEvent[], today: string): Plan[] {
   const by = new Map<string, AffirmEvent[]>();
   for (const e of events) if (e.loan_id && e.kind !== "other") (by.get(e.loan_id) ?? by.set(e.loan_id, []).get(e.loan_id)!).push(e);
@@ -187,7 +200,7 @@ export function foldPlans(events: AffirmEvent[], today: string): Plan[] {
     let remaining: number | null = null;
     const lastRefund = refunds[refunds.length - 1];
     if (payoff) remaining = 0;
-    else if (lastRefund) remaining = r2(lastRefund.data.remaining! - payments.filter((p) => (p.event_date ?? "") > (lastRefund.event_date ?? "")).reduce((s, p) => s + p.amount!, 0));
+    else if (lastRefund) remaining = r2(lastRefund.data.remaining! - payments.filter((p) => after(p, lastRefund)).reduce((s, p) => s + p.amount!, 0));
     else if (plan?.data.total != null) remaining = r2(plan.data.total - paid);
     else if (plan?.amount != null && !schedule.length) remaining = r2(plan.amount - paid);
     if (remaining != null && remaining < 0.01) remaining = 0;

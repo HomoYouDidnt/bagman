@@ -1,6 +1,6 @@
 // Run: node src/lib/insights.test.ts
 import assert from "node:assert/strict";
-import { billsDueThisMonth, cashWords, toldMonthly, idleCash, matchCheck, matchGap, safeToSpend, typicalMonth, type Acct, type Stream } from "./insights.ts";
+import { cashWords, toldMonthly, idleCash, matchCheck, matchGap, safeToSpend, typicalMonth, type Acct, type Stream } from "./insights.ts";
 
 const acct = (subtype: string, bal: number, extra: Partial<Acct> = {}): Acct =>
   ({ type: "depository", subtype, current_balance: bal, available_balance: null, included: true, ...extra });
@@ -8,7 +8,8 @@ const accts = [acct("checking", 3000), acct("savings", 20000), acct("cd", 5000),
 const s = (merchant_name: string, average_amount: number, next_date: string | null, is_income = false, frequency = "MONTHLY"): Stream =>
   ({ merchant_name, average_amount, next_date, is_income, frequency });
 
-// Safe to spend: bills between today and payday only; CD, excluded and credit accounts left out.
+// Safe to spend: checking only (savings, a CD, an excluded account and a card left out), less the calendar's bills
+// before payday. The calendar is the only list of bills: a moved bill, an Affirm payment and a weekly bill twice count.
 const streams = [
   s("Acme Payroll", 2400, "2026-10-30", true, "BIWEEKLY"),
   s("INTRST PYMNT", 4, "2026-10-23", true),
@@ -17,18 +18,27 @@ const streams = [
   s("Gym", 50, "2026-10-30"),
   s("Old", 99, "2026-10-01"),
 ];
-let r = safeToSpend(accts, streams, "2026-10-22");
-assert.equal(r.cash, 23000);
+const due = (name: string, date: string, amount: number, kind: "bill" | "loan" | "income" = "bill") => ({ name, date, amount, kind });
+const cal = [
+  due("Netflix", "2026-10-22", 15.49), due("Rent", "2026-10-25", 1800), due("Affirm: Sofa Barn", "2026-10-26", 41.5, "loan"),
+  due("Lunch Club", "2026-10-23", 12), due("Lunch Club", "2026-10-30", 12), due("Gym", "2026-10-31", 50),
+  due("Acme Payroll", "2026-10-30", 2400, "income"), due("INTRST PYMNT", "2026-10-23", 4, "income"),
+];
+let r = safeToSpend(accts, streams, "2026-10-22", cal);
+assert.equal(r.cash, 3000);
+assert.equal(r.savings, 20000);
 assert.equal(r.payday, "2026-10-30");
 assert.equal(r.paydayGuessed, false);
-assert.deepEqual(r.bills.map((b) => b.name), ["Netflix", "Rent"]);
-assert.equal(r.safe, 23000 - 1815.49);
+assert.deepEqual(r.bills.map((b) => b.name), ["Netflix", "Lunch Club", "Rent", "Affirm: Sofa Barn"]);
+assert.equal(r.safe, Math.round((3000 - 1868.99) * 100) / 100);
+// You moved this paycheck to the 29th on the calendar: payday follows it.
+assert.equal(safeToSpend(accts, streams, "2026-10-22", cal.map((e) => (e.name === "Acme Payroll" ? { ...e, date: "2026-10-29" } : e))).payday, "2026-10-29");
 
 // No paycheck: 14-day window, interest isn't a payday.
-r = safeToSpend(accts, streams.slice(1), "2026-10-22");
+r = safeToSpend(accts, streams.slice(1), "2026-10-22", cal.filter((e) => e.name !== "Acme Payroll"));
 assert.equal(r.payday, "2026-11-05");
 assert.equal(r.paydayGuessed, true);
-assert.deepEqual(r.bills.map((b) => b.name), ["Netflix", "Rent", "Gym"]);
+assert.deepEqual(r.bills.map((b) => b.name), ["Netflix", "Lunch Club", "Rent", "Affirm: Sofa Barn", "Lunch Club", "Gym"]);
 
 // Idle cash: above 3 months of spending.
 const idle = idleCash(accts, 2000)!;
@@ -72,12 +82,12 @@ assert.ok(m.status === "ok" && m.source === "profile" && m.gross === 75000);
 
 // $500 checking with $0 available (Plaid sandbox): Safe to Spend uses $0 and says it is the available balance.
 const held = [acct("checking", 500, { available_balance: 0 })];
-r = safeToSpend(held, [], "2026-10-22");
+r = safeToSpend(held, [], "2026-10-22", []);
 assert.equal(r.cash, 0);
 assert.equal(r.current, 500);
 assert.deepEqual(cashWords(held), { where: "checking", available: true });
 assert.deepEqual(cashWords(accts), { where: "checking and savings", available: false });
-assert.equal(safeToSpend([acct("checking", 500)], [], "2026-10-22").cash, 500, "no available balance: the current one");
+assert.equal(safeToSpend([acct("checking", 500)], [], "2026-10-22", []).cash, 500, "no available balance: the current one");
 
 // Typical month: full months only. History from Jul 30 leaves July out: (3240 + 3240) / 2.
 const rows = [
@@ -100,11 +110,6 @@ assert.equal(partial.months, 0);
 assert.equal(Math.round(partial.income), Math.round(6480 * (365 / 12) / 42));
 const dec = ["2025-10-01", "2025-11-01", "2025-12-01"].map((month) => ({ month, income: 3000, spend: 100 }));
 assert.equal(typicalMonth(dec, "2026-01-10", "2025-01-01")!.months, 3, "January looks back into last year");
-
-// Bills due this month, Oct 23. Gym weekly from Oct 24 lands Oct 24 and 31; rent Oct 25 once; an annual bill in
-// December and income don't count.
-const lm = [s("Rent", 1800, "2026-10-25"), s("Gym", 10, "2026-10-24", false, "WEEKLY"), s("Domain", 120, "2026-12-01", false, "ANNUALLY"), s("Acme Payroll", 2400, "2026-10-30", true, "BIWEEKLY"), s("Late", 50, "2026-10-01")];
-assert.deepEqual(billsDueThisMonth(lm, "2026-10-23").map((b) => `${b.name} ${b.date}`), ["Gym 2026-10-24", "Rent 2026-10-25", "Gym 2026-10-31"]);
 
 console.log("insights ok");
 

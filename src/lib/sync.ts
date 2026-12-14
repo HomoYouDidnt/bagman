@@ -117,6 +117,9 @@ async function syncPlaid(item: PlaidItem) {
   for (const c of chunks(carried)) {
     const { error } = await db.from("transactions").upsert(c.map((t) => ({ ...row(t), ...fromPending.get(t.pending_transaction_id!)! })), { onConflict: "plaid_transaction_id" });
     if (error) throw error;
+    // Splits, receipts and hand-marked loan payments move to the posted row before the pending one is deleted (0046).
+    const moved = await db.rpc("carry_pending", { u: item.user_id, pairs: c.map((t) => ({ pending: t.pending_transaction_id, posted: t.transaction_id })) });
+    if (moved.error) throw moved.error;
   }
   for (const c of chunks(fresh)) {
     const { error } = await db

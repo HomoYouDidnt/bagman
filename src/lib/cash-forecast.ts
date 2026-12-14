@@ -17,20 +17,28 @@ export type Forecast = {
 const round = (n: number) => Math.round(n * 100) / 100;
 const addDays = (s: string, n: number) => new Date(Date.parse(`${s}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 
-/** Everyday spending a day from checking: recent spending less anything that's on the calendar, over the days looked at. */
-export function everydayPace(spent: { name: string; amount: number }[], billNames: string[], days: number): number {
+/** Everyday spending a day from checking: recent spending less anything that's on the calendar, over the days looked at.
+ *  A transaction is a bill's when any of its names is the bill's: the name you or a rule gave it, the merchant, or the
+ *  bank's own text (a rule that renames "Zelle To J Smith" to "Rent" still leaves the bank's text to match on). */
+export function everydayPace(spent: { name: string; names?: (string | null | undefined)[]; amount: number }[], billNames: string[], days: number): number {
   const bills = new Set(billNames.map((n) => n.toLowerCase().trim()));
-  const total = spent.filter((s) => s.amount > 0 && !bills.has(s.name.toLowerCase().trim())).reduce((t, s) => t + s.amount, 0);
+  const isBill = (s: { name: string; names?: (string | null | undefined)[] }) => [s.name, ...(s.names ?? [])].some((n) => !!n && bills.has(n.toLowerCase().trim()));
+  const total = spent.filter((s) => s.amount > 0 && !isBill(s)).reduce((t, s) => t + s.amount, 0);
   return days > 0 ? round(total / days) : 0;
 }
 
-// Today's events count as done (they're in the balance or pending), as in Left this month. done: already moved early.
+// As in Left this month: a payment counts until the bank has it (stillOwed). done: already moved, skipped or marked paid.
 export function cashForecast(o: { cash: number; events: CalEvent[]; today: string; perDay?: number; days?: number }): Forecast {
   const span = o.days ?? 60;
   const perDay = Math.max(0, o.perDay ?? 0);
   const last = addDays(o.today, span);
   const byDay = new Map<string, CalEvent[]>();
-  for (const e of o.events) if (e.date > o.today && e.date <= last && !e.done) byDay.set(e.date, [...(byDay.get(e.date) ?? []), e]);
+  // A payment already due and not seen in the bank yet (owing) is still to come out: it lands tomorrow.
+  for (const e of o.events) {
+    if (e.done || e.date > last || (e.date <= o.today && !e.owing)) continue;
+    const date = e.date > o.today ? e.date : addDays(o.today, 1);
+    byDay.set(date, [...(byDay.get(date) ?? []), e]);
+  }
   let bal = o.cash, bills = 0, income = 0;
   const days: ForecastDay[] = [];
   for (let i = 1; i <= span; i++) {

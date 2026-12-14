@@ -8,7 +8,8 @@ export type SyncResult = { id: string; added: number; modified: number; removed:
 
 // Syncs every bank connection of one user. Used by "Sync now" and by the desktop app's background sync.
 // One broken connection never fails the rest: its error code goes in plaid_items.status for the Accounts page.
-export async function syncAllForUser(userId: string): Promise<SyncResult[]> {
+// today: the user's own date (their time zone), for the recurring finder.
+export async function syncAllForUser(userId: string, today: string): Promise<SyncResult[]> {
   const db = createAdminClient();
   const { data: items } = await db.from("plaid_items").select(ITEM_COLS).eq("user_id", userId);
 
@@ -33,6 +34,6 @@ export async function syncAllForUser(userId: string): Promise<SyncResult[]> {
     }
   }
   // Bagman's own recurring finder, over every account (Plaid's misses, feeds, imported statements).
-  await saveFoundRecurring(userId).catch((e) => console.error("[bagman] recurring:", e instanceof Error ? e.message : e));
+  await saveFoundRecurring(userId, today).catch((e) => console.error("[bagman] recurring:", e instanceof Error ? e.message : e));
   return results;
 }

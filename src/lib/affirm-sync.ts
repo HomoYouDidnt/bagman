@@ -55,7 +55,7 @@ export type SyncResult = { read: number; new_events: number; plans_open: number;
  * Reads new Affirm mail, saves what it says, and brings the plans and their hand-added loans up to date.
  * The first read goes back three years; later ones look at the last 30 days and skip mail already read.
  */
-export async function syncAffirm(userId: string, today: string, f: typeof fetch = fetch): Promise<SyncResult | { error: string }> {
+export async function syncAffirm(userId: string, today: string, f: typeof fetch = fetch, tz?: string | null): Promise<SyncResult | { error: string }> {
   const admin = db();
   const link = await loadLink(userId, admin);
   if (!link?.box.refresh_token) return { error: "Gmail isn't connected." };
@@ -78,7 +78,7 @@ export async function syncAffirm(userId: string, today: string, f: typeof fetch 
       saved = events.length;
     };
     await readEach(f, token, ids, async (m) => {
-      events.push(parseAffirm(m) ?? { message_id: m.id, kind: "other", loan_id: null, merchant: null, amount: null, event_date: null, data: {} });
+      events.push(parseAffirm(m, tz) ?? { message_id: m.id, kind: "other", loan_id: null, merchant: null, amount: null, event_date: null, data: {} });
       if (events.length - saved >= 40) await save();
     });
     await save();
@@ -99,15 +99,15 @@ export async function applyPlans(admin: SupabaseClient, userId: string, today: s
   const { data: rows, error } = await admin.from("affirm_events").select("message_id, kind, loan_id, merchant, amount, event_date, data").eq("user_id", userId).neq("kind", "other");
   if (error) throw error;
   const plans = foldPlans((rows ?? []).map((r) => ({ ...r, amount: r.amount == null ? null : Number(r.amount) })) as AffirmEvent[], today);
-  const { data: loans } = await admin.from("accounts").select("id, name, debt_payment, pay_amount, pay_match, affirm_loan_id").eq("user_id", userId).eq("manual", true).eq("type", "loan");
+  const { data: loans } = await admin.from("accounts").select("id, name, debt_payment, pay_amount, pay_match, affirm_loan_id, pay_by_hand").eq("user_id", userId).eq("manual", true).eq("type", "loan");
   const steps = linkPlans(plans, ((loans ?? []) as LoanAccount[]).map((l) => ({ ...l, debt_payment: l.debt_payment == null ? null : Number(l.debt_payment), pay_amount: l.pay_amount == null ? null : Number(l.pay_amount) })));
   const accountOf = new Map<string, string>();
   let loans_linked = 0, loans_created = 0;
   for (const s of steps) {
     const p = plans.find((x) => x.loan_id === s.loan_id)!;
-    const fields = loanFields(p, today);
+    const before = s.kind === "link" ? (loans ?? []).find((l) => l.id === s.account_id) : undefined;
+    const fields = loanFields(p, today, !!before?.pay_by_hand);
     if (s.kind === "link") {
-      const before = (loans ?? []).find((l) => l.id === s.account_id);
       if (!before?.affirm_loan_id) loans_linked++;
       const { error: e } = await admin.from("accounts").update({ affirm_loan_id: p.loan_id, ...fields }).eq("id", s.account_id).eq("user_id", userId);
       if (e) throw e;
@@ -134,8 +134,11 @@ export async function applyPlans(admin: SupabaseClient, userId: string, today: s
 }
 
 // What a linked loan shows. Only what the emails know; a plan with no balance yet leaves the loan's own numbers alone.
-function loanFields(p: Plan, today: string) {
+// byHand: you set this loan's payment, day or next date yourself (pay_by_hand, migration 0046): the emails still
+// update what's owed, never those.
+export function loanFields(p: Plan, today: string, byHand = false) {
   if (p.remaining == null) return {};
+  if (byHand) return { current_balance: p.remaining, owed_as_of: today, ...(p.amount != null ? { original_amount: p.amount } : {}) };
   return {
     current_balance: p.remaining, owed_as_of: today,
     ...(p.per_payment != null ? { debt_payment: p.per_payment } : {}),

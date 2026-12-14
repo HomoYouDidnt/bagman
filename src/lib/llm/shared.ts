@@ -187,7 +187,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
       run: async () => {
         const { data } = await supabase
           .from("recurring")
-          .select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, ended_on")
+          .select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active:home_active, status, ended_on")
           .eq("user_id", userId)
           .neq("status", "TOMBSTONED");
         return JSON.stringify(data ?? []);
