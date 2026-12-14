@@ -2,7 +2,7 @@
 // Closing the window keeps Bagman in the tray, where it syncs your banks every few hours, warns you the day before a
 // bill and backs up your data once a day. Quit from the tray to stop it.
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorage, nativeImage, powerMonitor, session } = require("electron");
-const { appendFileSync, existsSync, mkdirSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { loadSettings, saveSettings, loadSecrets } = require("./lib/config.cjs");
 const { startServices } = require("./lib/services.cjs");
@@ -339,6 +339,7 @@ function updateStatus() {
     ready: updateReady?.manifest.version ?? null,
     lastCheck: settings?.lastUpdateCheck ?? null,
     error: updateError,
+    result: settings?.lastUpdateResult ?? null,
   };
 }
 
@@ -353,12 +354,68 @@ async function applyUpdate() {
     notify("Didn't update", "Bagman couldn't back up your data first, so it stayed as it is. The log says why.");
     return;
   }
+  const v = manifest.version;
   const dir = join(dataDir, "updates");
-  const script = join(dir, `apply-${manifest.version}.ps1`);
-  writeFileSync(script, updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: manifest.version, pid: process.pid, logFile: join(logDir, "update.log") }), "utf8");
-  log(`[update] closing to update to ${manifest.version}`);
-  require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script], { cwd: dir, detached: true, stdio: "ignore", windowsHide: true }).unref();
+  const logFile = join(logDir, "update.log");
+  const script = join(dir, `apply-${v}.ps1`);
+  const launcher = join(dir, "launch-update.ps1");
+  // With a byte-order mark, Windows PowerShell reads the scripts as UTF-8, so a name like José in a path survives.
+  writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile }), "utf8");
+  writeFileSync(launcher, "\ufeff" + updater.launchScript({ applyFile: script }), "utf8");
+  let from = 0;
+  try { from = statSync(logFile).size; } catch {}
+  log(`[update] starting the installer for ${v}`);
+  const how = await runPowerShell(launcher, 30000);
+  log(`[update] launcher: ${how}`);
+  // Bagman closes only once the installer has said it's running, so a blocked installer can't leave things half done.
+  if (!(await updater.waitForLine(logFile, from, `started ${v}`, 20000))) {
+    log(`[update] the installer for ${v} never started; staying open`);
+    updateError = "The update couldn't start, so nothing changed. The log in the tray menu says why.";
+    if (win && !win.isDestroyed()) win.webContents.send("desktop:update", updateStatus());
+    notify("The update couldn't start", "Bagman stayed open and nothing changed. The log says why.");
+    return;
+  }
+  settings.pendingUpdate = { version: v, from: app.getVersion(), at: new Date().toISOString() };
+  saveSettings(dataDir, settings);
+  log(`[update] installer running; closing to update to ${v}`);
   await quit();
+}
+
+// Runs a PowerShell file and gives back what it printed, or why it couldn't run.
+function runPowerShell(file, timeout) {
+  return new Promise((resolve) => {
+    require("node:child_process").execFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", file], { timeout, windowsHide: true, encoding: "utf8" }, (err, out, errOut) => {
+      const text = `${out ?? ""} ${errOut ?? ""}`.replace(/\s+/g, " ").trim();
+      resolve(err ? `${text} (${err.code ?? err.message})`.trim() : text || "no output");
+    });
+  });
+}
+
+// After a restart for an update: says whether the version really changed, and tidies the installer's task.
+function checkLastUpdate() {
+  const pending = settings.pendingUpdate;
+  if (!pending) return;
+  let logText = "";
+  try { logText = readFileSync(join(logDir, "update.log"), "utf8").slice(-20000); } catch {}
+  const r = updater.outcome({ pending, current: app.getVersion(), logText });
+  delete settings.pendingUpdate;
+  if (!r) return saveSettings(dataDir, settings);
+  settings.lastUpdateResult = { ...r, at: new Date().toISOString() };
+  saveSettings(dataDir, settings);
+  if (r.ok) {
+    log(`[update] now on ${r.version} (was ${r.from})`);
+    notify(`Bagman updated to ${r.version}`, "Your data is as you left it.");
+  } else {
+    log(`[update] still on ${app.getVersion()}; ${r.version} didn't install: ${r.reason}`);
+    notify(`The update to ${r.version} didn't install`, `You're still on ${app.getVersion()}, and your data is fine. ${r.reason[0].toUpperCase()}${r.reason.slice(1)}.`);
+  }
+  if (process.platform === "win32") {
+    const tidy = join(dataDir, "updates", "tidy-update.ps1");
+    try {
+      writeFileSync(tidy, "\ufeff" + updater.cleanupScript(), "utf8");
+      runPowerShell(tidy, 30000).then((t) => log(`[update] tidied the installer task ${t === "no output" ? "" : t}`.trim()));
+    } catch {}
+  }
 }
 
 function openPage(path) {
@@ -510,6 +567,7 @@ app.on("before-quit", (e) => {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   settings = loadSettings(dataDir);
+  checkLastUpdate();
   try { renameEnvKeys(dataDir, log); } catch (e) { log(`[desktop] couldn't rename old setting names: ${e.code ?? e.message}`); }
   secrets = loadSecrets(dataDir, crypt());
   if (settings.startAtLogin && process.platform === "win32") refreshLoginItem();

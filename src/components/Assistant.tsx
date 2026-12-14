@@ -3,7 +3,7 @@
 
 import { ArrowUp, Check, ChevronRight, LoaderCircle, Paperclip, Plus, Receipt, Repeat, Target, TrendingUp, Wallet, X } from "lucide-react";
 import Link from "next/link";
-import { PhoneMark } from "@/components/Logo";
+import { BagMark } from "@/components/Logo";
 import { Dropdown } from "@/components/Dropdown";
 import { toastHost } from "@/components/Toast";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
@@ -266,7 +266,7 @@ function Panel(props: {
     >
       <div className="h-full bg-surface text-ink md:rounded-3xl md:border md:border-line md:shadow-[var(--shadow-card)] flex flex-col text-[14px] overflow-hidden">
         <header className="flex items-center gap-2 pl-4 pr-2 h-14 border-b border-line shrink-0">
-          <PhoneMark size={22} />
+          <BagMark size={22} />
           <span className="font-semibold tracking-tight shrink-0">Bagman AI</span>
           <div className="min-w-0 flex-1 flex">
             <Dropdown

@@ -1,32 +1,17 @@
-import { useId } from "react";
-
-// Bagman's mark: a 2006 brick phone with "Credit: $0.00" on the screen.
-// The LCD text only reads at the large size; small, it's the silhouette and the green screen.
-export function PhoneMark({ size = 30 }: { size?: number }) {
-  const id = useId();
+// Bagman's mark: a briefcase. The app icon and the start page show a hand carrying it (desktop/build/icon.png);
+// at the small sizes used here the hand turns to mush, so it's the case alone, with a light edge for dark themes.
+export function BagMark({ size = 30 }: { size?: number }) {
   return (
-    <svg width={(size * 120) / 210} height={size} viewBox="60 18 120 210" aria-hidden className="shrink-0">
-      <defs>
-        <linearGradient id={`${id}lcd`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#c8d89a" /><stop offset="1" stopColor="#9fb46a" /></linearGradient>
-        <linearGradient id={`${id}body`} x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#3b4048" /><stop offset=".5" stopColor="#7a828e" /><stop offset="1" stopColor="#3b4048" /></linearGradient>
-      </defs>
-      <rect x="62" y="20" width="116" height="206" rx="26" fill={`url(#${id}body)`} stroke="#20242a" strokeWidth="3" />
-      <rect x="78" y="44" width="84" height="74" rx="6" fill={`url(#${id}lcd)`} stroke="#222" strokeWidth="3" />
-      {size >= 80 ? (
-        <g fontFamily="Menlo, Courier New, monospace" fontWeight="700" fill="#2b3315">
-          <text x="84" y="60" fontSize="9">▂▄▆ 1:37</text>
-          <text x="120" y="84" textAnchor="middle" fontSize="16">Bagman</text>
-          <text x="120" y="100" textAnchor="middle" fontSize="9">Credit: $0.00</text>
-          <text x="84" y="113" fontSize="8">Menu</text>
-          <text x="156" y="113" textAnchor="end" fontSize="8">Cry</text>
-        </g>
-      ) : (
-        <rect x="92" y="76" width="56" height="12" rx="2" fill="#2b3315" opacity=".75" />
-      )}
-      <rect x="104" y="128" width="32" height="14" rx="7" fill="#2a2e35" />
-      <g fill="#2a2e35">
-        {[152, 170, 188].flatMap((y) => [80, 109, 138].map((x) => <rect key={`${x}-${y}`} x={x} y={y} width="22" height="12" rx="5" />))}
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden className="shrink-0">
+      <g fill="none" stroke="#f3f5e6" strokeLinejoin="round">
+        <path d="M11.5 11 V7.5 C11.5 6 12.5 5 14 5 H18 C19.5 5 20.5 6 20.5 7.5 V11" strokeWidth="5" />
+        <rect x="2" y="10" width="28" height="19" rx="3.5" strokeWidth="3" />
       </g>
+      <path d="M11.5 11 V7.5 C11.5 6 12.5 5 14 5 H18 C19.5 5 20.5 6 20.5 7.5 V11" fill="none" stroke="#3d2914" strokeWidth="2.4" />
+      <rect x="2" y="10" width="28" height="19" rx="3.5" fill="#a46e3c" stroke="#3d2914" strokeWidth="1.2" />
+      <path d="M2 16 H30" stroke="#3d2914" strokeWidth="1.2" />
+      <rect x="7" y="14" width="4" height="4" rx="1" fill="#f0c452" />
+      <rect x="21" y="14" width="4" height="4" rx="1" fill="#f0c452" />
     </svg>
   );
 }
@@ -34,7 +19,7 @@ export function PhoneMark({ size = 30 }: { size?: number }) {
 export function Logo() {
   return (
     <span className="flex items-center gap-2 font-semibold text-lg tracking-tight">
-      <PhoneMark size={30} />
+      <BagMark size={30} />
       Bagman
     </span>
   );

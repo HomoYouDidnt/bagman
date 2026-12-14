@@ -220,3 +220,43 @@ test("every channel the window's bridge uses has a handler, and update channels 
     assert.match(body, /fromBagman\(e\)|fromStartPage\(e\)/, `${ch} checks the sender`);
   }
 });
+
+test("the installer logs that it started before it waits, and curly quotes in a path are escaped too", () => {
+  const s = u.applyScript({ appDir: "C:\\Users\\Mom\u2019s PC\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.2", pid: 4242, logFile: "C:\\x\\update.log" });
+  assert.ok(s.includes("'C:\\Users\\Mom\u2019\u2019s PC\\Bagman'"), "a curly apostrophe is doubled like a straight one");
+  assert.ok(s.indexOf('Say "started $ver') < s.indexOf("Get-Process -Id 4242"), "the started line comes before the wait");
+  assert.match(s, /Say "swapped the folders"/);
+  assert.match(s, /Say "opening Bagman"/);
+});
+
+test("the installer is started by a scheduled task so it outlives Bagman, with a direct start as the fallback", () => {
+  const s = u.launchScript({ applyFile: "C:\\Users\\O'Neil\\AppData\\Roaming\\Bagman\\updates\\apply-0.3.2.ps1" });
+  assert.ok(s.includes("$file = 'C:\\Users\\O''Neil\\AppData\\Roaming\\Bagman\\updates\\apply-0.3.2.ps1'"));
+  assert.match(s, /Register-ScheduledTask -TaskName \$task -Action \$a -Settings \$s -Force/);
+  assert.match(s, /Start-ScheduledTask -TaskName \$task/);
+  assert.match(s, /\$task = "Bagman update \(\$env:USERNAME\)"/, "one task per Windows user");
+  assert.doesNotMatch(s, /-RunLevel Highest|-User |SYSTEM/, "runs as the person, never elevated");
+  assert.match(s, /catch \{[\s\S]*Start-Process -FilePath 'powershell\.exe'/);
+  assert.match(u.cleanupScript(), /Unregister-ScheduledTask -TaskName "Bagman update \(\$env:USERNAME\)" -Confirm:\$false/);
+});
+
+test("Bagman waits for the installer's started line, and only past where the log was", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bagman-upd-"));
+  const log = join(dir, "update.log");
+  writeFileSync(log, "old line: started 0.3.2\n");
+  const from = readFileSync(log).length;
+  assert.equal(await u.waitForLine(log, from, "started 0.3.2", 300, 50), false, "an old line doesn't count");
+  setTimeout(() => writeFileSync(log, "old line: started 0.3.2\n2026-12-13 started 0.3.2 (installer pid 9)\n"), 100);
+  assert.equal(await u.waitForLine(log, from, "started 0.3.2", 3000, 50), true);
+  assert.equal(await u.waitForLine(join(dir, "missing.log"), 0, "x", 200, 50), false);
+});
+
+test("after a restart, Bagman says whether the version changed and, if not, why", () => {
+  const pending = { version: "0.3.2", from: "0.3.1" };
+  assert.deepEqual(u.outcome({ pending, current: "0.3.2" }), { ok: true, version: "0.3.2", from: "0.3.1" });
+  const failed = "t1 started 0.3.2 (installer pid 9)\nt2 update to 0.3.2 failed: zip changed since it was checked\nt3 opening Bagman\n";
+  assert.equal(u.outcome({ pending, current: "0.3.1", logText: failed }).reason, "zip changed since it was checked");
+  assert.equal(u.outcome({ pending, current: "0.3.1", logText: "t1 started 0.3.2 (installer pid 9)\n" }).reason, "the installer stopped partway, so the old version was kept");
+  assert.equal(u.outcome({ pending, current: "0.3.1", logText: "" }).reason, "the installer never ran");
+  assert.equal(u.outcome({ pending: null, current: "0.3.1" }), null);
+});

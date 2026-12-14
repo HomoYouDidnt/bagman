@@ -51,6 +51,11 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
+
+// The pages and the tray count "today" in the person's time zone (America/New York when none is set, as here),
+// not UTC; between 7 PM and midnight Eastern those differ, and a charge dated by UTC would land tomorrow.
+const appToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+
 test("PostgREST is up behind the gateway and every migration is in", { skip: !ready }, async () => {
   const n = (await svc.pool.query("select count(*)::int n from public.schema_migrations")).rows[0].n;
   assert.equal(n, require("node:fs").readdirSync(join(appDir, "supabase", "migrations")).filter((f) => f.endsWith(".sql")).length);
@@ -77,7 +82,7 @@ test("writes go through under row security: own manual account and spending", { 
   assert.equal(acct.status, 201, await acct.clone().text());
   const [{ id: accountId, user_id }] = await acct.json();
   assert.equal(user_id, userId);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = appToday();
   const tx = await rest("/transactions", { method: "POST", bearer: token, body: JSON.stringify([
     { account_id: accountId, date: today, amount: 42.5, name: "Groceries", manual: true },
     { account_id: accountId, date: today, amount: -1000, name: "Paycheck", manual: true },
@@ -374,7 +379,7 @@ test("repeat payments found by a sync wait on the calendar until the person adds
 
 test("splits, learned rules and bank-link alerts work through PostgREST and the pages", { skip: !ready }, async () => {
   const q = (sql, args) => svc.pool.query(sql, args);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = appToday();
   const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0].id;
   const [shop, food] = [await cat("GENERAL_MERCHANDISE"), await cat("FOOD_AND_DRINK")];
   const [{ id: accountId }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();

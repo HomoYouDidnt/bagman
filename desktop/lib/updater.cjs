@@ -136,7 +136,8 @@ function hashFile(path) {
   });
 }
 
-const ps = (s) => `'${String(s).replace(/'/g, "''")}'`;
+// PowerShell treats the curly quotes ‘ ’ ‚ ‛ as single quotes too, so each is doubled like '.
+const ps = (s) => `'${String(s).replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q + q)}'`;
 
 // The PowerShell that runs after Bagman closes: checks the zip again, unpacks it beside the app's folder, swaps the
 // folders (the old one is kept as <folder>-before-<version>, and only the newest such copy is kept), and opens
@@ -149,9 +150,11 @@ function Say($m) { Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date 
 $parent = Split-Path -Parent $app; $leaf = Split-Path -Leaf $app
 $new = Join-Path $parent "$leaf-update"; $old = Join-Path $parent "$leaf-before-$ver"
 $swapped = $false
+Say "started $ver (installer pid $PID)"
 try {
   for ($i = 0; $i -lt 240 -and (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
   if (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue) { throw 'Bagman did not close' }
+  Say "Bagman closed"
   Start-Sleep 2
   if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $want) { throw 'zip changed since it was checked' }
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
@@ -162,6 +165,7 @@ try {
   $swapped = $true
   Rename-Item -LiteralPath $new -NewName $leaf
   Say "updated to $ver; the last version is in $old"
+  Say "swapped the folders"
   Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf-before-*" | Where-Object { $_.FullName -ne $old } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 } catch {
@@ -169,8 +173,67 @@ try {
   if ($swapped -and -not (Test-Path -LiteralPath $app)) { Rename-Item -LiteralPath $old -NewName $leaf; Say 'put the last version back' }
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue }
 }
+Say "opening Bagman"
 Start-Process -FilePath (Join-Path $app 'Bagman.exe')
 `;
 }
 
-module.exports = { MANIFEST, EVERY, SOON, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, hashFile };
+// The task name carries the Windows user's name, so two people on one PC don't trip over each other's update.
+const TASK = "Bagman update";
+
+// Starts the apply script outside Bagman. A process Bagman starts itself can be ended along with Bagman (Windows
+// keeps apps in job objects), which is what stopped 0.2.0 and 0.3.1 from ever swapping folders. A scheduled task
+// with no trigger runs as the same person, in their session, but belongs to Task Scheduler, so it outlives
+// Bagman. Plain Start-Process is the fallback, and the app waits for the script's "started" line either way.
+function launchScript({ applyFile }) {
+  return `$ErrorActionPreference = 'Stop'
+$file = ${ps(applyFile)}; $task = "${TASK} ($env:USERNAME)"
+$arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $file + '"'
+try {
+  $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+  Register-ScheduledTask -TaskName $task -Action $a -Settings $s -Force | Out-Null
+  Start-ScheduledTask -TaskName $task
+  'launched by task'
+} catch {
+  "task failed: $($_.Exception.Message)"
+  Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+  'launched directly'
+}
+`;
+}
+
+// Removes the leftover task after an update. It has no trigger, so it never runs on its own; this is tidying.
+function cleanupScript() {
+  return `Unregister-ScheduledTask -TaskName "${TASK} ($env:USERNAME)" -Confirm:$false -ErrorAction SilentlyContinue`;
+}
+
+// Waits for text to show up in a log past a given size, so the app knows the installer really started.
+async function waitForLine(file, from, text, ms = 20000, step = 250) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      const buf = readFileSync(file);
+      if (buf.subarray(Math.min(from, buf.length)).toString("utf8").includes(text)) return true;
+    } catch {}
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, step));
+  }
+}
+
+// After a restart for an update: did the version actually change? If not, the reason from the installer's log.
+function outcome({ pending, current, logText = "" }) {
+  const version = pending?.version;
+  if (!version) return null;
+  if (current === version) return { ok: true, version, from: pending.from ?? null };
+  const lines = String(logText).split(/\r?\n/);
+  const failed = lines.filter((l) => l.includes(`update to ${version} failed:`)).pop();
+  let reason;
+  if (failed) reason = failed.slice(failed.indexOf("failed:") + 7).trim();
+  else if (lines.some((l) => l.includes(`started ${version}`))) reason = "the installer stopped partway, so the old version was kept";
+  else reason = "the installer never ran";
+  return { ok: false, version, from: pending.from ?? current, reason };
+}
+
+
+module.exports = { MANIFEST, EVERY, SOON, TASK, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, launchScript, cleanupScript, waitForLine, outcome, hashFile };

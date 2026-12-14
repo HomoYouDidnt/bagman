@@ -14,7 +14,19 @@ export type UpdateStatus = {
   ready: string | null;
   lastCheck: string | null;
   error: string | null;
+  result?: UpdateResult | null;
 };
+
+export type UpdateResult = { ok: boolean; version: string; from: string | null; reason?: string; at: string };
+
+// What happened at the last restart for an update, for a week afterwards; a failure says why in plain words.
+export function resultText(r: UpdateResult | null | undefined, current: string, now = Date.now()): string | null {
+  if (!r) return null;
+  const at = Date.parse(r.at);
+  if (!Number.isFinite(at) || now - at > 7 * 86400000) return null;
+  if (r.ok) return `Updated to ${r.version} ${whenText(r.at, now)}.`;
+  return `The update to ${r.version} didn't install, so you're still on ${current}: ${r.reason ?? "no reason was logged"}. Your data is fine, and Check for updates tries again.`;
+}
 
 type Bridge = {
   status: () => Promise<UpdateStatus | null>;
@@ -72,6 +84,7 @@ export function UpdatesCard() {
     }
   };
   const working = busy || s.checking;
+  const last = resultText(s.result, s.version);
   let line: string;
   if (!s.can) line = "This copy of Bagman isn't set up to update itself.";
   else if (s.ready) line = `Version ${s.ready} is downloaded and checked. Restart to switch to it. Your data is backed up first and stays as it is.`;
@@ -86,6 +99,7 @@ export function UpdatesCard() {
           <span className="text-sm text-muted">Version {s.version}</span>
         </div>
         <p className={`text-sm ${s.error && !working && !s.ready ? "text-bad" : "text-muted"}`} role="status">{line}</p>
+        {last && <p className={`text-sm ${s.result?.ok ? "text-muted" : "text-bad"}`}>{last}</p>}
       </div>
       {s.can && (
         <div className="flex flex-wrap gap-2">
