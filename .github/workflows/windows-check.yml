@@ -60,8 +60,8 @@ jobs:
 
       - name: Database start check (every Postgres line shown)
         run: |
-          net session > /dev/null 2>&1 && echo "running as an administrator" || echo "running as a normal user"
-          node desktop/test/windows/db-start.mjs
+          net session > /dev/null 2>&1 && echo "the runner is an administrator; Postgres refuses that, so tests run as a Basic User" || echo "running as a normal user"
+          bash desktop/test/windows/as-normal-user.sh 120 node desktop/test/windows/db-start.mjs
 
       - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
         run: cd desktop && npm test
