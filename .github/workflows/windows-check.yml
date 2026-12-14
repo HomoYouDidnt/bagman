@@ -64,10 +64,10 @@ jobs:
           bash desktop/test/windows/as-normal-user.sh 120 node desktop/test/windows/db-start.mjs
 
       - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
-        run: cd desktop && npm test
+        run: cd desktop && bash test/windows/as-normal-user.sh 1800 npm test
 
       - name: Full app test against Windows PostgREST
-        run: cd desktop && BAGMAN_TEST_POSTGREST="$PWD/vendor/postgrest" node --test test/e2e-postgrest.test.cjs
+        run: cd desktop && BAGMAN_TEST_POSTGREST="$(cygpath -w "$PWD/vendor/postgrest")" bash test/windows/as-normal-user.sh 1500 node --test test/e2e-postgrest.test.cjs
 
       - name: The zip that ships
         if: ${{ inputs.release-artifact }}
@@ -84,8 +84,8 @@ jobs:
             echo "BAGMAN_APP=$RUNNER_TEMP/bagman" >> "$GITHUB_ENV"
           else
             cd desktop && npx electron-builder --win --dir
-            echo "BAGMAN_APP=$PWD/dist/win-unpacked" >> "$GITHUB_ENV"
+            echo "BAGMAN_APP=$(cygpath -w "$PWD/dist/win-unpacked")" >> "$GITHUB_ENV"
           fi
 
       - name: Start-up test (fresh install, setup page, second copy, clean quit)
-        run: node desktop/test/windows/start-up.mjs "$BAGMAN_APP"
+        run: bash desktop/test/windows/as-normal-user.sh 900 node desktop/test/windows/start-up.mjs "$BAGMAN_APP"

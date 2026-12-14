@@ -148,4 +148,4 @@ jobs:
       - name: It updates itself and ends up on the new version
         env:
           TAG: ${{ needs.build.outputs.tag }}
-        run: node desktop/test/windows/update.mjs "$RUNNER_TEMP/old" "${TAG#v}"
+        run: bash desktop/test/windows/as-normal-user.sh 1200 node desktop/test/windows/update.mjs "$RUNNER_TEMP/old" "${TAG#v}"
