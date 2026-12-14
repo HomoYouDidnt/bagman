@@ -1,6 +1,6 @@
 // Run: node src/lib/subscriptions.test.ts
 import assert from "node:assert/strict";
-import { cancelPrompt, cancelUrl, isInstallment, negotiable, negotiatePrompt, priceHike, subscriptionAlerts, type Charge, type Stream } from "./subscriptions.ts";
+import { isEnded, cancelPrompt, cancelUrl, isInstallment, negotiable, negotiatePrompt, priceHike, subscriptionAlerts, type Charge, type Stream } from "./subscriptions.ts";
 
 const tx = (merchant_name: string, amount: number, date: string): Charge => ({ merchant_name, name: merchant_name.toUpperCase(), amount, date });
 const s = (merchant_name: string, average_amount = 10, more: Partial<Stream> = {}): Stream => ({ merchant_name, average_amount, frequency: "MONTHLY", ...more });
@@ -85,3 +85,18 @@ console.log("streamKind ok");
 assert.equal(streamKind(s("ACME INSURANCE PAYMENT", 120, cat("GENERAL_SERVICES"))), "bill", "insurance is a bill");
 assert.equal(streamKind(s("Plainview Mutual", 120, cat("GENERAL_SERVICES")), [{ merchant_name: "Plainview Mutual", name: "PLAINVIEW MUTUAL", amount: 120, date: "2026-11-02", plaid_category: "GENERAL_SERVICES_INSURANCE" }]), "bill", "by the bank's detailed category");
 console.log("insurance ok");
+// Cancelled: out of the alerts, and a charge on or after the end day is flagged instead of quietly counted again.
+{
+  const ch = (date: string, amount = 15) => ({ merchant_name: "Quillstream Plus", name: "QUILLSTREAM PLUS", amount, date, plaid_category: "ENTERTAINMENT_TV_AND_MOVIES" });
+  const q = { id: "q", merchant_name: "Quillstream Plus", frequency: "MONTHLY", average_amount: 15, active: true, category: { key: "ENTERTAINMENT" }, ended_on: "2026-12-07" };
+  const history = [ch("2026-10-20"), ch("2026-11-20")];
+  assert.deepEqual(subscriptionAlerts([q], history), [], "cancelled, no new charge: nothing");
+  assert.deepEqual(subscriptionAlerts([q], [...history, ch("2026-12-20", 15.99)]),
+    [{ kind: "charged_after_cancel", merchant: "Quillstream Plus", amount: 15.99, date: "2026-12-20", ended: "2026-12-07" }]);
+  // A fresh stream for the same merchant doesn't bring it back into duplicate or price alerts.
+  const again = { ...q, id: "q2", ended_on: null, average_amount: 15.99 };
+  assert.deepEqual(subscriptionAlerts([q, again], [...history, ch("2026-12-20", 15.99)]).map((a) => a.kind), ["charged_after_cancel"]);
+  assert.equal(isEnded(q, "2026-12-07"), true);
+  assert.equal(isEnded(q, "2026-12-06"), false);
+  console.log("cancelled ok");
+}

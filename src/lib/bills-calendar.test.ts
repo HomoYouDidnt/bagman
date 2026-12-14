@@ -1,6 +1,8 @@
 // Run: node src/lib/bills-calendar.test.ts
 import assert from "node:assert/strict";
-import { billsCalendar, shiftMonth, stale, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
+import { billsCalendar, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
+import { cashForecast } from "./cash-forecast.ts";
+import { leftThisMonth } from "./left-this-month.ts";
 
 const s = (o: Partial<CalStream>): CalStream => ({ id: o.name ?? "x", name: "X", frequency: "MONTHLY", amount: 10, last_date: "2026-11-20", next_date: "2026-12-20",
   is_income: false, active: true, status: "MATURE", category: "ENTERTAINMENT", account_type: "depository", ...o });
@@ -110,5 +112,54 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   assert.deepEqual(names(added), ["2026-12-15 Kept 7", "2026-12-16 Affirm: Lamp 20", "2026-12-22 Hulu 18.99"]);
   assert.deepEqual(added.pending.map((p) => p.name), ["Car loan"]);
   assert.equal(added.noDay.length, 0);
+}
+// Your changes. A cancelled subscription: nothing from its end day on, in this month or later ones, and a fresh bank
+// stream for the same name is covered too. History before the end day stays.
+{
+  const sub = s({ id: "11111111-1111-1111-1111-111111111111", name: "Quillstream Plus", last_date: "2026-11-20", next_date: "2026-12-20", amount: 15 });
+  const before = billsCalendar([sub], [], "2026-12", today);
+  assert.equal(before.events.length, 1);
+  const cancelled = { ...sub, ended_on: "2026-12-07" };
+  const fresh = s({ id: "22222222-2222-2222-2222-222222222222", name: "quillstream  plus", last_date: "2026-11-10", next_date: "2026-12-10", amount: 15 });
+  for (const m of ["2026-12", "2027-01", "2027-02"]) assert.equal(billsCalendar([cancelled, fresh], [], m, today).events.length, 0, `cancelled: none in ${m}`);
+  // A re-found stream for it isn't offered for the calendar again either.
+  assert.equal(billsCalendar([cancelled, { ...fresh, review: "new", active: false }], [], "2026-12", today).pending.length, 0);
+  // Ended at the end of January: December and January still there, February not.
+  const late = { ...sub, ended_on: "2027-01-31" };
+  assert.equal(billsCalendar([late], [], "2027-01", today).events.length, 1);
+  assert.equal(billsCalendar([late], [], "2027-02", today).events.length, 0);
+}
+// Single payments: skipped and paid stay in view but aren't counted (forecast and left this month skip them), hidden
+// goes, moved goes to its new day even across months, and a one-time item joins.
+{
+  const id = "33333333-3333-3333-3333-333333333333", pid = "44444444-4444-4444-4444-444444444444";
+  const gym = s({ id, name: "Ironhaus Gym", last_date: "2026-11-20", next_date: "2026-12-20", amount: 40, category: "PERSONAL_CARE" });
+  const rent: CalPlanned = { id: pid, name: "Room share", amount: 300, income: false, day: 28, active: true };
+  const c = (o: Partial<CalChange>): CalChange => ({ id: "c" + (o.op ?? ""), item: `s:${id}`, op: "skip", on_date: "2026-12-20", to_date: null, name: "Ironhaus Gym", amount: 40, income: false, ...o });
+  const base = billsCalendar([gym], [], "2026-12", today, [rent]);
+  assert.deepEqual(base.events.map((e) => e.item), [`s:${id}`, `p:${pid}`]);
+  const skip = billsCalendar([gym], [], "2026-12", today, [rent], [], [c({ op: "skip" })]);
+  assert.equal(skip.events.find((e) => e.name === "Ironhaus Gym")?.skipped, true);
+  assert.equal(cashForecast({ cash: 1000, events: skip.events, today }).bills, 300, "a skipped one isn't in the forecast");
+  assert.equal(leftThisMonth({ cash: 1000, events: skip.events, today }).left, leftThisMonth({ cash: 1000, events: base.events, today }).left + 40, "nor in left this month");
+  const paid = billsCalendar([gym], [], "2026-12", today, [rent], [], [c({ op: "paid" })]);
+  assert.equal(paid.events.find((e) => e.name === "Ironhaus Gym")?.paid, true);
+  assert.equal(cashForecast({ cash: 1000, events: paid.events, today }).bills, 300);
+  const hide = billsCalendar([gym], [], "2026-12", today, [rent], [], [c({ op: "hide" })]);
+  assert.deepEqual([hide.events.length, hide.hidden], [1, 1]);
+  // Moved into January: gone from December, on January 3 (alongside January's own payment).
+  const move = [c({ op: "move", to_date: "2027-01-03" })];
+  assert.equal(billsCalendar([gym], [], "2026-12", today, [], [], move).events.length, 0);
+  const jan = billsCalendar([gym], [], "2027-01", today, [], [], move).events;
+  assert.deepEqual(jan.map((e) => `${e.date} ${e.name}${e.movedFrom ? " from " + e.movedFrom : ""}`), ["2027-01-03 Ironhaus Gym from 2026-12-20", "2027-01-20 Ironhaus Gym"]);
+  // A planned item's one payment can be skipped the same way.
+  const pskip = billsCalendar([], [], "2026-12", today, [rent], [], [c({ item: `p:${pid}`, on_date: "2026-12-28" })]);
+  assert.equal(pskip.events[0].skipped, true);
+  // A one-time item: on its day, counted.
+  const once = billsCalendar([], [], "2026-12", today, [], [], [c({ id: "o1", item: "once", op: "add", on_date: null, to_date: "2026-12-18", name: "Car registration", amount: 95 })]);
+  assert.deepEqual(once.events.map((e) => [e.date, e.name, e.amount, e.once]), [["2026-12-18", "Car registration", 95, true]]);
+  assert.equal(cashForecast({ cash: 1000, events: once.events, today }).bills, 95);
+  // A change to a payment that isn't on the calendar (another date) changes nothing.
+  assert.equal(billsCalendar([gym], [], "2026-12", today, [], [], [c({ on_date: "2026-12-19" })]).events[0].skipped, undefined);
 }
 console.log("bills-calendar ok");

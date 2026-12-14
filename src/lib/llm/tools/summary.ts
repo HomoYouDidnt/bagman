@@ -69,7 +69,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       schema: z.object({}),
       run: async () => {
         const [{ data }, { txns }] = await Promise.all([
-          supabase.from("recurring").select("merchant_name, frequency, average_amount, next_date, is_income, active").eq("user_id", userId).neq("status", "TOMBSTONED"),
+          supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income, active").eq("user_id", userId).neq("status", "TOMBSTONED"),
           loadStreams(supabase, userId),
         ]);
         const streams = (data ?? []).map((s) => ({ ...s, average_amount: Number(s.average_amount), category: categoryOf(s, txns) }));

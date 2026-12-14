@@ -2,6 +2,7 @@
 
 import { useId } from "react";
 import { useAssistant } from "@/components/Assistant";
+import { ActButton } from "@/components/ActButton";
 import { cancelPrompt, cancelUrl, negotiatePrompt, type Negotiable, type Stream } from "@/lib/subscriptions";
 
 // "Cancel" opens a small native popover with the cancel page (when known) and a Bagman AI draft.
@@ -32,6 +33,12 @@ export function CancelActions({ stream, kind, state }: { stream: Stream; kind: N
           </p>
         ) : (
           <p className="text-sm text-muted">Bagman has no direct cancel link for {stream.merchant_name}. Check your account settings on their site, or send them a message.</p>
+        )}
+        {stream.id && (
+          <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+            <span className="text-sm text-muted">Already cancelled it?</span>
+            <ActButton action="recurring.cancel" args={{ stream: stream.id }} className="btn text-xs" onDone={close}>Mark it cancelled</ActButton>
+          </div>
         )}
         <div className="flex gap-2">
           <button className="btn-primary" onClick={() => (close(), ask(cancelPrompt(stream)))}>

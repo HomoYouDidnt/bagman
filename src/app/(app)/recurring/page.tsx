@@ -7,11 +7,12 @@ import { BillAdvice, billName, CARD_NOTE, loadBills } from "@/components/BillsOn
 import { Merchant } from "@/components/Merchant";
 import { CancelActions } from "@/components/CancelActions";
 import { RecurringToggle } from "@/components/RecurringToggle";
+import { ActButton } from "@/components/ActButton";
 import { SubscriptionAlerts } from "@/components/SubscriptionAlerts";
 import { allRows, getUser, today as userToday } from "@/lib/data";
 import { dayLabel, FREQ_LABEL, FREQ_PER_MONTH, money, plural, ymd } from "@/lib/format";
 import { isStale } from "@/lib/recurring-find";
-import { categoryOf, negotiable, streamKind, subscriptionAlerts, type Charge, type StreamKind } from "@/lib/subscriptions";
+import { categoryOf, isEnded, negotiable, streamKind, subscriptionAlerts, type Charge, type StreamKind } from "@/lib/subscriptions";
 
 type Stream = {
   id: string;
@@ -19,11 +20,14 @@ type Stream = {
   frequency: string;
   average_amount: number;
   last_date: string | null;
+  vouched?: boolean;
   next_date: string | null;
   is_income: boolean;
   active: boolean;
   category: { key: string; label: string; color: string; icon: string } | null;
+  ended_on: string | null;
 };
+type Row = Stream;
 
 export default async function Recurring({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const { tab } = await searchParams;
@@ -33,14 +37,17 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const now = await userToday();
   const today = ymd(now);
   // Own streams and charges only; a partner's shared recurring charges are not yours to pay or cancel.
-  const { data, error } = await supabase
-    .from("recurring")
-    .select("id, merchant_name, frequency, average_amount:home_average, last_date, next_date, is_income, active, category:categories(key, label, color, icon)")
-    .eq("user_id", uid)
-    .neq("status", "TOMBSTONED")
-    .order("next_date", { ascending: true, nullsFirst: false });
+  const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, ended_on, category:home_category(key, label, color, icon)";
+  const q = (cols: string) => supabase.from("recurring").select(cols).eq("user_id", uid).neq("status", "TOMBSTONED").order("home_next", { ascending: true, nullsFirst: false });
+  const { data, error } = await q(SEL);
   if (error) throw new Error(error.message);
-  const streams = (data ?? []) as unknown as Stream[];
+  // Your amount, schedule and next date already win over the bank's (home_*); a cancel covers every copy with that name.
+  const rows = ((data ?? []) as unknown as Row[]).map((r) => ({ ...r, average_amount: Number(r.average_amount), ended_on: r.ended_on ?? null }));
+  const endedName = new Map(rows.filter((r) => r.ended_on).map((r) => [`${r.merchant_name.toLowerCase()}|${r.is_income}`, r.ended_on!]));
+  const endOf = (r: Stream) => endedName.get(`${r.merchant_name.toLowerCase()}|${r.is_income}`) ?? null;
+  const cancelled = [...new Map(rows.filter((r) => isEnded({ ended_on: endOf(r) }, today)).map((r) => [r.merchant_name.toLowerCase(), { ...r, ended_on: endOf(r) }])).values()];
+  const withEnds = rows.map((r) => ({ ...r, ended_on: endOf(r) }));
+  const streams: Stream[] = withEnds.filter((r) => !isEnded(r, today));
   if (!streams.length) {
     const { count } = await supabase.from("accounts").select("id", { count: "exact", head: true }).eq("user_id", uid).neq("type", "investment");
     if (!count) return <EmptyBank title="See your subscriptions and bills" body="Link a bank and Bagman finds charges that repeat, what they cost a month and when each is due." />;
@@ -58,8 +65,8 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   // What each stream is, decided once (lib/subscriptions streamKind), and whether it has stopped.
   const kinds = new Map(streams.map((s) => [s.id, streamKind({ ...s, category: s.category ?? null }, txns)]));
   const kindOf = (s: Stream) => kinds.get(s.id)!;
-  const live = streams.filter((s) => !isStale(s.last_date, s.frequency, today));
-  const alerts = subscriptionAlerts(live, txns);
+  const live = streams.filter((s) => !isStale(s.last_date, s.frequency, today, s.vouched));
+  const alerts = subscriptionAlerts([...live, ...withEnds.filter((r) => r.ended_on)], txns);
   const advice = new Map(cardBills.items.map((x) => [x.r.id, x]));
   const switchable = cardBills.items.filter((x) => x.gainMine >= 1);
   const cardGain = switchable.reduce((t, x) => t + x.gainMine, 0);
@@ -100,6 +107,24 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
         )}
         {all && !!transfers.length && <Section ctx={ctx} title="Transfers" rows={transfers} empty="" />}
         {all && <Section ctx={ctx} title="Income" rows={income} empty="No recurring income found yet." />}
+        {!!cancelled.length && (
+          <div className="space-y-3">
+            <div className="section-label px-1">Cancelled</div>
+            <p className="text-sm text-muted px-1">You said these ended. They&apos;re off the calendar, the forecast and your totals, and Bagman tells you if one charges again.</p>
+            <section className="card overflow-hidden">
+              {cancelled.map((s) => (
+                <div key={s.id} className="flex items-center gap-4 px-6 py-3 border-b border-line last:border-0">
+                  <div className="flex-1 min-w-0">
+                    <div className="truncate">{billName(s.merchant_name)}</div>
+                    <div className="text-xs text-muted">Cancelled {dayLabel(s.ended_on!)}</div>
+                  </div>
+                  <span className="tabular text-muted">{money(s.average_amount)}</span>
+                  <ActButton action="recurring.restore" args={{ stream: s.id }} className="btn text-xs">It&apos;s back</ActButton>
+                </div>
+              ))}
+            </section>
+          </div>
+        )}
       </div>
 
       <div className="space-y-6">

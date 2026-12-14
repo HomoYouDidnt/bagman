@@ -2,10 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { toast } from "@/components/Toast";
-import { createClient } from "@/utils/supabase/client";
+import { act } from "@/lib/actions/client";
 
-// Optimistic: the label flips at once, a failed write (or 0 rows from RLS) puts it back.
+// Optimistic: the label flips at once, a refused change puts it back. Goes through Bagman's actions (recurring.show),
+// the same one Ask Bagman offers, so it's logged and can be undone.
 export function RecurringToggle({ id, active }: { id: string; active: boolean }) {
   const router = useRouter();
   const [on, setOn] = useState(active);
@@ -15,9 +15,8 @@ export function RecurringToggle({ id, active }: { id: string; active: boolean })
       onClick={async () => {
         const next = !on;
         setOn(next);
-        const { data, error } = await createClient().from("recurring").update({ active: next, cal_review: next ? "yes" : "no" }).eq("id", id).select("id");
-        if (error || !data?.length) return setOn(!next), toast("Couldn't save that. Try again.");
-        router.refresh();
+        const r = await act("recurring.show", { stream: id, shown: next }, { refresh: router.refresh });
+        if (!r.ok) setOn(!next);
       }}
     >
       {on ? "Hide" : "Show"}

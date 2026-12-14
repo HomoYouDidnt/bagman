@@ -27,11 +27,11 @@ const under = (path: string, href: string) => (href === "/" ? path === "/" : pat
 const tabsOf = (path: string) => [SPENDING, BILLS, PLAN].find((g) => g.some((t) => under(path, t.href)));
 const sectionOf = (path: string) =>
   SPENDING.some((t) => under(path, t.href)) ? "/spending" : BILLS.some((t) => under(path, t.href)) ? "/calendar" : PLAN.some((t) => under(path, t.href)) ? "/more"
-  : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/connect-ai") || under(path, "/receipts") ? "/more" : undefined);
+  : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/connect-ai") || under(path, "/receipts") || under(path, "/activity") ? "/more" : undefined);
 
 const TITLES: Record<string, string> = {
   "/": "Home", "/transactions": "Transactions", "/spending": "Spending", "/budgets": "Budgets", "/recurring": "Recurring", "/calendar": "Bills calendar", "/plan": "Money plan",
-  "/optimize": "Optimize", "/bonuses": "Bonuses", "/cards": "Cards", "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts",
+  "/optimize": "Optimize", "/bonuses": "Bonuses", "/cards": "Cards", "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts", "/activity": "Activity",
 };
 
 export function Nav() {

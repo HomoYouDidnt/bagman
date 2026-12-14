@@ -2,11 +2,32 @@
 // Pure: no "@/" imports, so subscriptions.test.ts runs with plain node.
 import { isInterest } from "./debt.ts";
 
-export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean; category?: { key?: string | null } | null };
+export type Stream = { id?: string; merchant_name: string; frequency?: string; average_amount: number; is_income?: boolean; active?: boolean; category?: { key?: string | null } | null;
+  ended_on?: string | null }; // you said you cancelled it on this day
 export type Charge = { merchant_name: string | null; name: string; amount: number; date: string; plaid_category?: string | null };
 export type Alert =
   | { kind: "price_hike"; merchant: string; from: number; to: number; date: string }
-  | { kind: "duplicate"; group: string; same: boolean; merchants: string[]; monthly: number };
+  | { kind: "duplicate"; group: string; same: boolean; merchants: string[]; monthly: number }
+  | { kind: "charged_after_cancel"; merchant: string; amount: number; date: string; ended: string };
+
+/** Cancelled: you said it ended on or before this day. It drops out of the calendar, the forecast, totals and the
+ *  active list, and its history stays. */
+export const isEnded = (s: { ended_on?: string | null }, today: string) => !!s.ended_on && s.ended_on <= today;
+
+/** You said you cancelled it, and it charged again on or after that day: worth a look, not a quiet re-detection.
+ *  The newest such charge per cancelled merchant. */
+export function chargedAfterCancel(streams: Stream[], txns: Charge[]): Alert[] {
+  const out: Alert[] = [];
+  const seen = new Set<string>();
+  for (const s of streams) {
+    if (!s.ended_on || s.is_income || seen.has(norm(s.merchant_name))) continue;
+    seen.add(norm(s.merchant_name));
+    const after = chargesFor(s, txns).filter((t) => t.date >= s.ended_on!);
+    const last = after.at(-1);
+    if (last) out.push({ kind: "charged_after_cancel", merchant: s.merchant_name, amount: last.amount, date: last.date, ended: s.ended_on });
+  }
+  return out;
+}
 
 // One table: which group a service belongs to and where to cancel it. Only links checked to resolve.
 // cancel: null means no known direct page; never fill one in by guessing.
@@ -100,8 +121,9 @@ export function priceHike(s: Stream, txns: Charge[]) {
 
 export function subscriptionAlerts(streams: Stream[], txns: Charge[]): Alert[] {
   // Only subscriptions: loans, interest, fees and transfers have their own schedules, never a price hike or a duplicate.
-  const live = streams.filter((s) => s.active !== false && streamKind(s, txns) === "subscription");
-  const alerts: Alert[] = [];
+  const ended = new Set(streams.filter((s) => s.ended_on).map((s) => norm(s.merchant_name)));
+  const live = streams.filter((s) => s.active !== false && !s.ended_on && !ended.has(norm(s.merchant_name)) && streamKind(s, txns) === "subscription");
+  const alerts: Alert[] = chargedAfterCancel(streams, txns);
   const byName = new Map<string, Stream[]>();
   for (const s of live) byName.set(norm(s.merchant_name), [...(byName.get(norm(s.merchant_name)) ?? []), s]);
   for (const s of live) {

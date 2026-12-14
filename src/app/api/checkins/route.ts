@@ -78,7 +78,7 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
   // "Since last week": the latest review at least 5 days old, so a refresh still compares with last week.
   const [txns, { data: streams }, { data: accounts }, typical, { data: budgets }, { data: prev }, plan] = await Promise.all([
     allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", ymd(new Date(Date.now() - 180 * 864e5))).order("id").range(a, b)),
-    supabase.from("recurring").select("merchant_name, frequency, average_amount, last_amount, next_date, is_income").eq("user_id", userId).eq("active", true),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_amount, next_date:home_next, is_income").eq("user_id", userId).eq("active", true),
     supabase.from("accounts").select(ACCT_COLS).eq("user_id", userId),
     typicalMonthly(supabase, userId, today),
     supabase.from("budgets").select("amount, category:categories(label)").eq("user_id", userId),

@@ -21,6 +21,11 @@ export function SubscriptionAlerts({ alerts }: { alerts: Alert[] }) {
                 <span className="font-medium">{a.merchant} went up</span> from <span className="tabular">{money(a.from)}</span> to{" "}
                 <span className="tabular font-medium">{money(a.to)}</span> on {short(a.date)}. That is <span className="tabular">{money(a.to - a.from)}</span> more each charge.
               </p>
+            ) : a.kind === "charged_after_cancel" ? (
+              <p className="text-sm">
+                <span className="font-medium">You said you cancelled {a.merchant}</span>, but it charged{" "}
+                <span className="tabular font-medium">{money(a.amount)}</span> on {short(a.date)}. Worth checking with them.
+              </p>
             ) : (
               <p className="text-sm">
                 <span className="font-medium">You pay for {a.merchants.length} {a.group} subscriptions</span>

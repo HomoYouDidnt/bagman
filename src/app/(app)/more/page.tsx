@@ -7,6 +7,7 @@ import { isSimple, SIMPLE_COOKIE } from "@/lib/simple-mode";
 const PAGES = [
   { href: "/plan", label: "Money plan", what: "Your goals and the order to tackle them in." },
   { href: "/receipts", label: "Receipts", what: "Receipts from your email and the ones you add, matched to their charges. Export them for taxes." },
+  { href: "/activity", label: "Activity", what: "Every change you or Ask Bagman made, with Undo." },
 ];
 const EXTRA = [
   { href: "/optimize", label: "Optimize", what: "Where idle cash could earn more, and fees you could drop." },

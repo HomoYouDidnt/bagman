@@ -11,12 +11,12 @@ const tool = <S extends z.ZodObject>(t: { name: string; description: string; sch
 export async function loadStreams(supabase: SupabaseClient, userId: string) {
   const since = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   const [{ data: r }, t] = await Promise.all([
-    supabase.from("recurring").select("id, merchant_name, frequency, average_amount, last_date, is_income, active, category:categories(key)").eq("user_id", userId).neq("status", "TOMBSTONED"),
+    supabase.from("recurring").select("id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, is_income, active, ended_on, category:home_category(key)").eq("user_id", userId).neq("status", "TOMBSTONED"),
     allRows<Charge>((a, b) => supabase.from("transactions").select("merchant_name, name, amount, date, plaid_category").eq("user_id", userId).gt("amount", 0).gte("date", since).order("id").range(a, b)),
   ]);
   // A stream that stopped is an old copy, not a second subscription.
   const today = new Date().toISOString().slice(0, 10);
-  const streams = ((r ?? []) as (Stream & { last_date: string | null })[]).filter((s) => !isStale(s.last_date, s.frequency ?? "", today));
+  const streams = ((r ?? []) as (Stream & { last_date: string | null; vouched?: boolean })[]).filter((s) => !isStale(s.last_date, s.frequency ?? "", today, s.vouched));
   return { streams: streams as Stream[], txns: t };
 }
 

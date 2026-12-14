@@ -415,6 +415,242 @@ test("card interest and stopped copies never show as subscriptions", { skip: !re
   await q("delete from public.recurring where id = any($1)", [ids]);
 });
 
+// Bagman's actions (lib/actions): what the app's buttons do and what Ask Bagman offers, run only on the person's own
+// page with their sign-in, logged with Undo. Names here are made up.
+const act = (body, { cookie = jar, origin = svc.siteUrl, headers = {} } = {}) =>
+  fetch(`${svc.siteUrl}/api/act`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}), ...headers }, body: JSON.stringify(body) });
+const page = async (path) => (await (await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar } })).text()).replace(/<!-- -->/g, "");
+const monthOf = (d) => d.slice(0, 7);
+const addMonths = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const lastDayOf = (ym) => `${ym}-${String(new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`;
+const dayByDay = (html) => html.slice(html.indexOf("Day by day"));
+const leftNow = async () => (await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json()).left;
+
+test("actions only run from Bagman's own page, signed in, and a delete needs its word", { skip: !ready }, async () => {
+  const body = { action: "calendar.add_once", args: { name: "Sample fee", amount: 5, date: appToday() } };
+  assert.equal((await act(body, { origin: null })).status, 403, "no Origin: not from this page");
+  assert.equal((await act(body, { origin: "https://evil.example" })).status, 403, "another site");
+  assert.ok([401, 307].includes((await act(body, { cookie: null })).status), "not signed in: sent to sign-in or refused");
+  assert.equal((await svc.pool.query("select count(*)::int n from public.cal_changes where name = 'Sample fee'")).rows[0].n, 0, "nothing saved by any refused call");
+  // The AI's own token (what a Claude Code session uses for read-only tools) gets nowhere near it.
+  assert.ok([403, 307].includes((await act(body, { cookie: null, headers: { authorization: `Bearer ${token}` } })).status));
+  assert.equal((await act(body, { headers: { authorization: `Bearer ${token}` } })).status, 403);
+  assert.equal((await act({ action: "data.clear", args: {} })).status, 400, "wiping data is only ever on its own screen");
+  assert.equal((await act({ action: "bank.unlink", args: {} })).status, 400);
+  assert.equal((await act({ action: "calendar.add_once", args: { ...body.args, extra: 1 } })).status, 400, "unknown fields are refused");
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const { rows: [a] } = await q("insert into public.accounts (user_id, name, type, manual, current_balance) values ($1, 'Sample coin jar', 'depository', true, 12) returning id", [userId]);
+  const no = await act({ action: "account.delete", args: { account: "Sample coin jar" }, by: "ai" });
+  assert.equal(no.status, 400);
+  assert.match((await no.json()).error, /Type DELETE/);
+  assert.equal((await q("select count(*)::int n from public.accounts where id = $1", [a.id])).rows[0].n, 1, "nothing deleted without the word");
+  const yes = await act({ action: "account.delete", args: { account: "Sample coin jar" }, by: "ai", confirm: "DELETE" });
+  assert.equal(yes.status, 200, await yes.clone().text());
+  assert.equal((await yes.json()).undoable, false);
+  assert.equal((await q("select count(*)::int n from public.accounts where id = $1", [a.id])).rows[0].n, 0);
+});
+
+test("\"I cancelled this subscription\": off the calendar, the forecast, the totals and the active list, kept through a resync, flagged if it charges again, undone", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const month = monthOf(today);
+  const due = lastDayOf(month); // still to come this month, whatever today is
+  const prev = `${addMonths(month, -1)}-${due.slice(8) > "28" ? "28" : due.slice(8)}`;
+  const { rows: [g] } = await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, 'e2e-gym', 'Ironhaus Gym', 'MONTHLY', 39.99, $2, $3, false, 'MATURE', true, 'yes') returning id`, [userId, prev, due]);
+  const ids = [g.id];
+  try {
+    const before = await leftNow();
+    assert.match(dayByDay(await page("/calendar")), /Ironhaus Gym/);
+    assert.match(await page("/recurring"), /font-medium">Ironhaus Gym</);
+    // What Ask Bagman's card sends once the person presses Apply.
+    const r = await act({ action: "recurring.cancel", args: { stream: "ironhaus gym" }, by: "ai" });
+    assert.equal(r.status, 200, await r.clone().text());
+    const done = await r.json();
+    assert.match(done.summary, /Marked Ironhaus Gym as cancelled/);
+    assert.ok(done.undoable && done.log);
+    const cal = await page("/calendar");
+    assert.doesNotMatch(dayByDay(cal), /Ironhaus Gym/, "off this month's calendar");
+    assert.doesNotMatch(dayByDay(await page(`/calendar?m=${addMonths(month, 1)}`)), /Ironhaus Gym/, "and next month's");
+    const after = await leftNow();
+    assert.equal(Math.round((after.bills - before.bills) * 100) / 100, -39.99, "out of left this month (and the forecast, which reads the same calendar)");
+    let rec = await page("/recurring");
+    const cancelled = rec.slice(rec.indexOf(">Cancelled<"));
+    assert.match(cancelled, /Ironhaus Gym/);
+    assert.match(cancelled, /It&#x27;s back|It's back/);
+    assert.doesNotMatch(rec.slice(0, rec.indexOf(">Cancelled<")), /font-medium">Ironhaus Gym</, "not in the active list");
+    // A sync rewrites the bank's columns; a re-detection may start a fresh copy of the stream. Neither brings it back.
+    await q("update public.recurring set average_amount = 41.5, last_date = $2, next_date = $3, status = 'MATURE' where id = $1", [g.id, prev, due]);
+    const { rows: [fresh] } = await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, cal_review)
+      values ($1, 'e2e-gym-2', 'Ironhaus Gym', 'MONTHLY', 39.99, $2, $3, false, 'MATURE', 'new') returning id`, [userId, prev, due]);
+    ids.push(fresh.id);
+    assert.equal((await fetch(`${svc.siteUrl}/api/recurring/find`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl } })).status, 200);
+    const cal2 = await page("/calendar");
+    assert.doesNotMatch(dayByDay(cal2), /Ironhaus Gym/, "still off after a resync and a re-detection");
+    assert.doesNotMatch(cal2.slice(0, cal2.indexOf("Day by day")), /Ironhaus Gym/, "and the fresh copy isn't offered for review");
+    // It charges anyway: Bagman says so instead of quietly putting it back.
+    const { rows: [acct] } = await q("insert into public.accounts (user_id, name, type, manual) values ($1, 'Sample debit', 'depository', true) returning id", [userId]);
+    await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, merchant_name) values ($1, $2, 'e2e-gym-charge', $3, 39.99, 'IRONHAUS GYM', 'Ironhaus Gym')", [userId, acct.id, today]);
+    rec = await page("/recurring");
+    assert.match(rec, /You said you cancelled Ironhaus Gym<\/span>, but it charged/);
+    await q("delete from public.accounts where id = $1", [acct.id]);
+    // Logged as Ask Bagman's, and Undo puts it back.
+    const { rows: [log] } = await q("select by, action from public.action_log where id = $1", [done.log]);
+    assert.deepEqual(log, { by: "ai", action: "recurring.cancel" });
+    assert.match(await page("/activity"), /Marked Ironhaus Gym as cancelled/);
+    const u = await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: done.log }) });
+    assert.equal(u.status, 200, await u.clone().text());
+    assert.deepEqual((await q("select ended_on, active from public.recurring where id = $1", [g.id])).rows[0], { ended_on: null, active: true });
+    assert.match(dayByDay(await page("/calendar")), /Ironhaus Gym/, "back on the calendar");
+    assert.equal((await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: done.log }) })).status, 400, "once");
+  } finally {
+    await q("delete from public.recurring where id = any($1)", [ids]);
+  }
+});
+
+test("\"I owe someone $300, paying $50 a month\": a debt on Debt, six payments on the calendar, real payments counted", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const r = await act({ action: "debt.add_personal", args: { name: "Marlo Vance", owed: 300, payment: 50, day: 15 }, by: "ai" });
+  assert.equal(r.status, 200, await r.clone().text());
+  const done = await r.json();
+  const { rows: [loan] } = await q("select a.id, a.manual, a.type, a.pay_match, a.pay_amount, a.pay_day, a.cal_review, public.balance(a) as owed from public.accounts a where a.user_id = $1 and a.name = 'Marlo Vance'", [userId]);
+  try {
+    assert.deepEqual({ ...loan, id: undefined, owed: Number(loan.owed), pay_amount: Number(loan.pay_amount) }, { id: undefined, manual: true, type: "loan", pay_match: "Marlo Vance", pay_amount: 50, pay_day: 15, cal_review: "yes", owed: 300 });
+    assert.match(await page("/debt"), /Marlo Vance/);
+    // Six payments of $50, then none.
+    const start = monthOf(today);
+    let n = 0;
+    for (let i = 0; i < 9; i++) if (/Marlo Vance/.test(dayByDay(await page(`/calendar?m=${addMonths(start, i)}`)))) n++;
+    assert.equal(n, 6);
+    // A real payment from the bank, after today, with the name in it: counted toward the debt.
+    const { rows: [bank] } = await q("insert into public.accounts (user_id, name, type, manual, plaid_account_id) values ($1, 'Sample bank checking', 'depository', false, 'e2e-bank-chk') returning id", [userId]);
+    const later = new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10);
+    await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, 'e2e-marlo-1', $3, 50, 'ZELLE TO MARLO VANCE')", [userId, bank.id, later]);
+    const m = await rest("/rpc/match_loan_payments", { method: "POST", bearer: token, body: "{}" });
+    assert.equal(m.status, 200, await m.clone().text());
+    assert.equal(Number((await q("select public.balance(a) b from public.accounts a where id = $1", [loan.id])).rows[0].b), 250);
+    let left = 0;
+    for (let i = 0; i < 9; i++) if (/Marlo Vance/.test(dayByDay(await page(`/calendar?m=${addMonths(start, i)}`)))) left++;
+    assert.equal(left, 5, "five to go");
+    await q("delete from public.accounts where id = $1", [bank.id]);
+    // Undo takes the whole debt back out.
+    const u = await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: done.log }) });
+    assert.equal(u.status, 200, await u.clone().text());
+    assert.equal((await q("select count(*)::int n from public.accounts where id = $1", [loan.id])).rows[0].n, 0);
+  } finally {
+    await q("delete from public.accounts where id = $1", [loan.id]);
+  }
+});
+
+test("one payment: skip, mark paid, move, a one-time item, your own amount through a resync, and names that fit two", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const month = monthOf(today);
+  const due = lastDayOf(month);
+  const prev = `${addMonths(month, -1)}-28`;
+  const { rows: [w] } = await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, 'e2e-water', 'Northwind Water', 'MONTHLY', 61.25, $2, $3, false, 'MATURE', true, 'yes') returning id`, [userId, prev, due]);
+  const { rows: [w2] } = await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, 'e2e-water-2', 'Northwind Waterworks', 'MONTHLY', 12, $2, $3, false, 'MATURE', true, 'yes') returning id`, [userId, prev, due]);
+  const ids = [w.id, w2.id];
+  try {
+    const which = await act({ action: "recurring.edit", args: { stream: "Northwind", amount: 70 } });
+    assert.equal(which.status, 400);
+    assert.match((await which.json()).error, /Which repeating charge: .*Northwind Water.*Northwind Waterworks/);
+    const before = await leftNow();
+    // Your amount, kept when a sync rewrites the bank's.
+    const e = await act({ action: "recurring.edit", args: { stream: "Northwind Water", amount: 70 } });
+    assert.equal(e.status, 200, await e.clone().text());
+    await q("update public.recurring set average_amount = 58 where id = $1", [w.id]);
+    assert.match(dayByDay(await page("/calendar")), /Northwind Water<[\s\S]{0,3000}\$70\.00/);
+    assert.equal(Math.round(((await leftNow()).bills - before.bills) * 100) / 100, 70 - 61.25);
+    // Skip this month's: still shown, not counted. Undo counts it again.
+    const sk = await act({ action: "payment.skip", args: { item: `s:${w.id}`, date: due } });
+    assert.equal(sk.status, 200, await sk.clone().text());
+    const skipLog = (await sk.json()).log;
+    assert.match(await page("/calendar"), /skipped/);
+    assert.equal(Math.round(((await leftNow()).bills - before.bills) * 100) / 100, -61.25);
+    // Marked paid instead: one change per payment, the new one replaces the old.
+    assert.equal((await act({ action: "payment.paid", args: { item: "Northwind Water", date: due } })).status, 200);
+    assert.equal((await q("select op from public.cal_changes where item = $1", [`s:${w.id}`])).rows.map((x) => x.op).join(), "paid");
+    const both = await act({ action: "payment.paid", args: { item: "Northwind", date: due } });
+    assert.equal(both.status, 400);
+    assert.match((await both.json()).error, /Which one/);
+    // Moved into next month instead.
+    const to = `${addMonths(month, 1)}-03`;
+    assert.equal((await act({ action: "payment.move", args: { item: `s:${w.id}`, date: due, to } })).status, 200);
+    assert.doesNotMatch(dayByDay(await page("/calendar")).split("Northwind Waterworks").join(""), /Northwind Water/);
+    assert.match(dayByDay(await page(`/calendar?m=${addMonths(month, 1)}`)), /Northwind Water[\s\S]{0,200}moved from/);
+    assert.equal((await act({ action: "payment.reset", args: { item: `s:${w.id}`, date: due } })).status, 200);
+    assert.equal((await q("select count(*)::int n from public.cal_changes where item = $1", [`s:${w.id}`])).rows[0].n, 0);
+    // An undo that no longer fits (its change was replaced since) says so instead of half-applying.
+    const stale = await fetch(`${svc.siteUrl}/api/act/undo`, { method: "POST", headers: { "content-type": "application/json", cookie: jar, origin: svc.siteUrl }, body: JSON.stringify({ id: skipLog }) });
+    assert.ok([200, 409].includes(stale.status));
+    await q("delete from public.cal_changes where user_id = $1 and item = $2", [userId, `s:${w.id}`]);
+    // A one-time item.
+    const once = await act({ action: "calendar.add_once", args: { name: "Car registration", amount: 95, date: due, income: false } });
+    assert.equal(once.status, 200, await once.clone().text());
+    assert.match(dayByDay(await page("/calendar")), /Car registration[\s\S]{0,200}One-time/);
+    assert.equal((await act({ action: "payment.hide", args: { item: "Car registration", date: due } })).status, 200);
+    assert.doesNotMatch(dayByDay(await page("/calendar")), /Car registration/);
+    // Someone else's change can't be made or seen.
+    const forged = await rest("/cal_changes", { method: "POST", bearer: token, body: JSON.stringify([{ user_id: randomUUID(), item: "once", op: "add", to_date: due, name: "x", amount: 1 }]) });
+    assert.ok(forged.status >= 400);
+    const fake = await rest("/action_log", { method: "POST", bearer: token, body: JSON.stringify([{ user_id: randomUUID(), action: "x", by: "you", summary: "x" }]) });
+    assert.ok(fake.status >= 400);
+  } finally {
+    await q("delete from public.recurring where id = any($1)", [ids]);
+    await q("delete from public.cal_changes where user_id = $1", [userId]);
+  }
+});
+
+test("a schedule you set counts in every total: Recurring's per month, Home, the AI's list, and it moves on once its day passes", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const month = monthOf(today);
+  const perMonth = async () => Number(/Per month<\/div><div class="figure mt-2">\$([\d,]+(?:\.\d+)?)/.exec(await page("/recurring"))[1].replace(/,/g, ""));
+  const { rows: [r] } = await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, 'e2e-laundry', 'Pine Street Laundry', 'MONTHLY', 30, $2, $3, false, 'MATURE', true, 'yes') returning id`, [userId, `${addMonths(month, -1)}-20`, lastDayOf(addMonths(month, 1))]);
+  try {
+    const before = await perMonth();
+    const soon = new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const e = await act({ action: "recurring.edit", args: { stream: "Pine Street Laundry", frequency: "WEEKLY", next: soon } });
+    assert.equal(e.status, 200, await e.clone().text());
+    // Recurring's Per month: $30 a month became $30 a week (52/12 a month). The page rounds to whole dollars.
+    assert.ok(Math.abs((await perMonth()) - before - (30 * 52 / 12 - 30)) <= 1, "Per month counts your weekly schedule");
+    const rec = await page("/recurring");
+    assert.match(rec, /Pine Street Laundry[\s\S]{0,1500}Weekly/);
+    // The calendar puts it on your weekly schedule even though the bank last saw it a month ago.
+    const weeks = (dayByDay(await page(`/calendar?m=${monthOf(soon)}`)).match(/>Pine Street Laundry</g) ?? []).length;
+    assert.ok(weeks >= 2, `weekly on the calendar (${weeks} found)`);
+    // Home's coming-up list goes by your next date, not the bank's (which is next month).
+    assert.match(await page("/"), /Pine Street Laundry/);
+    // What every page and the AI's tools read through PostgREST, with your sign-in.
+    const res = await rest(`/recurring?id=eq.${r.id}&select=frequency:home_frequency,next_date:home_next,average_amount:home_average,category:home_category(key)`, { bearer: token });
+    assert.equal(res.status, 200, await res.clone().text());
+    const [row] = await res.json();
+    assert.equal(row.frequency, "WEEKLY");
+    assert.equal(row.next_date, soon);
+    // Your category wins too.
+    const { rows: [cat] } = await q("select id, key from public.categories where user_id is null and key is not null and key <> 'LOAN_PAYMENTS' order by key limit 1");
+    await q("update public.recurring set my_category_id = $2 where id = $1", [r.id, cat.id]);
+    const [row2] = await (await rest(`/recurring?id=eq.${r.id}&select=category:home_category(key)`, { bearer: token })).json();
+    assert.equal(row2.category?.key ?? row2.category?.[0]?.key, cat.key);
+    // A next date you set that has passed moves on by your schedule (a sync only moves the bank's).
+    const past = new Date(Date.now() - 10 * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    await q("update public.recurring set my_next = $2 where id = $1", [r.id, past]);
+    const { rows: [moved] } = await q("select to_char(public.home_next(r), 'YYYY-MM-DD') d, to_char(current_date, 'YYYY-MM-DD') t from public.recurring r where id = $1", [r.id]);
+    assert.ok(moved.d >= moved.t, `${moved.d} is not before today`);
+    assert.equal((Date.parse(moved.d) - Date.parse(past)) / 864e5 % 7, 0, "a whole number of weeks on from your date");
+    // Undo the edit: back to the bank's monthly $30.
+    await q("update public.recurring set my_frequency = null, my_next = null, my_category_id = null where id = $1", [r.id]);
+    assert.ok(Math.abs((await perMonth()) - before) <= 1);
+  } finally {
+    await q("delete from public.recurring where id = $1", [r.id]);
+  }
+});
+
 test("splits, learned rules and bank-link alerts work through PostgREST and the pages", { skip: !ready }, async () => {
   const q = (sql, args) => svc.pool.query(sql, args);
   const today = appToday();

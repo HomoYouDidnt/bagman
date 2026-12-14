@@ -16,7 +16,7 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
   const start = addDays(today, -90);
   const [{ data: accts }, { data: streams }, rows, { data: first }, typical] = await Promise.all([
     supabase.from("accounts").select(ACCT_COLS).eq("user_id", uid),
-    supabase.from("recurring").select("merchant_name, frequency, average_amount:home_average, next_date, is_income").eq("active", true).eq("user_id", uid),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income").eq("active", true).eq("user_id", uid),
     moneyByMonth(supabase, start),
     supabase.from("transactions").select("date").eq("user_id", uid).gte("date", start).order("date").limit(1),
     typicalMonthly(supabase, uid, today),

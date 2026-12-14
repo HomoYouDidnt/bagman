@@ -45,8 +45,9 @@ export function mostCommon<T>(xs: (T | null | undefined)[]): T | null {
   for (const x of xs) if (x != null) { n.set(x, (n.get(x) ?? 0) + 1); if (best === null || n.get(x)! >= n.get(best)!) best = x; }
   return best;
 }
-export const isStale = (lastDate: string | null, frequency: string, today: string) =>
-  !!lastDate && !!GAP[frequency] && day(today) - day(lastDate) > GAP[frequency] * 1.5;
+/** vouched: you set its schedule or next date yourself, so it hasn't stopped whatever the bank last saw. */
+export const isStale = (lastDate: string | null, frequency: string, today: string, vouched = false) =>
+  !vouched && !!lastDate && !!GAP[frequency] && day(today) - day(lastDate) > GAP[frequency] * 1.5;
 
 const MONTHS: Record<string, number> = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 };
 /** Next date on or after today on this rhythm, from the last charge. Month-based ones keep their day of the month. */

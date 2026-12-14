@@ -20,7 +20,7 @@ export async function GET() {
   const [{ data: items }, { data: accts }, { data: streams }, { data: cats }, { data: first }, rows, interest] = await Promise.all([
     supabase.from("plaid_items").select("id, last_synced_at").eq("user_id", uid),
     supabase.from("accounts").select("id, type, manual").eq("user_id", uid),
-    supabase.from("recurring").select("merchant_name, frequency, average_amount:home_average, is_income, next_date, category:categories(key)").eq("user_id", uid).eq("active", true).neq("status", "TOMBSTONED"),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, is_income, next_date:home_next, category:home_category(key)").eq("user_id", uid).eq("active", true).neq("status", "TOMBSTONED"),
     supabase.from("categories").select("id, label"),
     supabase.from("transactions").select("date").eq("user_id", uid).order("date").limit(1),
     moneyByMonth(supabase, ymd(monthStart(now, -3))),

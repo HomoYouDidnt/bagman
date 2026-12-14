@@ -12,6 +12,8 @@ import { planTools } from "@/lib/llm/tools/plan";
 import { plannedTools } from "@/lib/llm/tools/planned";
 import { subscriptionTools } from "@/lib/llm/tools/subscriptions";
 import { summaryTools } from "@/lib/llm/tools/summary";
+import { actionsPrompt } from "@/lib/actions/catalog";
+import { asData } from "@/lib/reply";
 
 export type ChatImage = { mime: string; data: string }; // base64, no data: prefix
 /** images: only on the newest user message, as the user attached them (never summarised: the panel says so). */
@@ -61,7 +63,15 @@ When the user wants money they expect every month added (a relative's share of a
 \`\`\`planned
 [{"name": "Roommate, internet share", "amount": 250, "direction": "in", "day": 26}]
 \`\`\`
-Bagman shows it and saves nothing until the user presses Add. Never say it's added. To change or remove one, send them to the Calendar page with an actions block (/calendar).
+Bagman shows it and saves nothing until the user presses Add. Never say it's added.
+To change anything else in Bagman for the user, add a do block: a list of up to 5 changes, each {"action", "args"} from the list below. Bagman shows each change as a card with what it will do, and nothing happens until the user presses Apply (or types DELETE for a delete); every change can be undone from Activity. So write "here's the change", never "done". Use names exactly as tools show them, and dates as YYYY-MM-DD. A delete goes in a do block on its own.
+\`\`\`do
+[{"action": "recurring.cancel", "args": {"stream": "Ironhaus Gym", "on": "2026-12-14"}}]
+\`\`\`
+When the user tells you a money fact in passing, offer the matching change in a do block and ask nothing more: "I cancelled my gym" offers recurring.cancel; "I owe Sam $300 and I'm paying it back $50 a month" offers debt.add_personal (ask for the day of the month with an ask block if they didn't say); "the water bill is $80 now" offers recurring.edit; "I already paid rent this month" offers payment.paid; "push the car payment to the 20th" offers payment.move; "I'm getting $200 back from my tax return on the 30th" offers calendar.add_once with income true. Never claim a change is made.
+Changes you can offer:
+${actionsPrompt()}
+For anything on that last list, send them there with an actions block instead: linking or unlinking a bank, keys, what you (the AI) can see, Gmail, files and clearing data are always done by the user, never by you.
 When the answer splits money across categories or merchants, show the split as a breakdown block instead of a list. Largest first, 5 rows at most. "label" is an exact category name from "Categories" below, or a merchant name copied from tool results, tokens included. "total" is optional:
 \`\`\`breakdown
 {"title": "Spent in November", "total": 1700, "rows": [{"label": "Bills & utilities", "amount": 1500}, {"label": "Groceries", "amount": 120}]}
@@ -116,8 +126,9 @@ const tool = <S extends z.ZodObject>(t: { name: string; description: string; sch
  * The data tools a model may call. Summary unless the gate says full (the local model in "On this Mac only"),
  * so a caller that forgets the level still only hands out summaries. Off mode is checked before this, in the gate.
  */
+// Tool results are data: a merchant or memo can't close a block or open a do block of its own (asData).
 export const makeTools = (supabase: SupabaseClient, profile: Record<string, unknown> | undefined, userId: string, level: "summary" | "full" = "summary") =>
-  level === "full" ? fullTools(supabase, profile, userId) : summaryTools(supabase, profile, userId);
+  (level === "full" ? fullTools(supabase, profile, userId) : summaryTools(supabase, profile, userId)).map((t) => ({ ...t, run: async (i: Record<string, unknown>) => asData(await t.run(i)) }));
 
 // The full-detail tools. Only the local model gets these directly; summaryTools wraps the ones that are already totals.
 // Every query runs as the signed-in user and filters to their own rows: RLS alone would add a partner's shared accounts.
@@ -171,12 +182,12 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
     }),
     tool({
       name: "list_recurring",
-      description: "Recurring charges and income Plaid detected: merchant, frequency, average amount, last and next date.",
+      description: "Recurring charges and income Plaid detected: merchant, frequency, average amount and next date (the user's own if they changed them), last date. ended_on: the user said they cancelled it on that day.",
       schema: z.object({}),
       run: async () => {
         const { data } = await supabase
           .from("recurring")
-          .select("merchant_name, frequency, average_amount, last_date, next_date, is_income, active, status")
+          .select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, ended_on")
           .eq("user_id", userId)
           .neq("status", "TOMBSTONED");
         return JSON.stringify(data ?? []);

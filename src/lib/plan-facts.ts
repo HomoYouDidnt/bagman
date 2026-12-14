@@ -55,7 +55,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
   const [cash, { streams, txns: charges }, { data: rec }, months, txns, { data: cats }, room, cards, byMonth, { data: accts }, [taxTxns, { data: held }]] = await Promise.all([
     cash0 ?? cashInsights(supabase, profile, { userId, today }),
     loadStreams(supabase, userId),
-    supabase.from("recurring").select("merchant_name, frequency, average_amount:home_average, last_date, next_date, is_income, category:categories(key)").eq("user_id", userId).eq("active", true).neq("status", "TOMBSTONED"),
+    supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, category:home_category(key)").eq("user_id", userId).eq("active", true).neq("status", "TOMBSTONED"),
     moneyByMonth(supabase, since),
     allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", since).order("id").range(a, b)),
     supabase.from("categories").select("id, label, key"),
@@ -72,8 +72,8 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
       : Promise.resolve([[] as Txn[], { data: [] as unknown[] }] as const),
   ]);
 
-  const recurring = ((rec ?? []) as unknown as { merchant_name: string; frequency: string; average_amount: number; last_date: string | null; next_date: string | null; is_income: boolean; category: { key: string } | null }[])
-    .filter((s) => !s.is_income && !isStale(s.last_date, s.frequency, today));
+  const recurring = ((rec ?? []) as unknown as { merchant_name: string; frequency: string; average_amount: number; last_date: string | null; vouched?: boolean; next_date: string | null; is_income: boolean; category: { key: string } | null }[])
+    .filter((s) => !s.is_income && !isStale(s.last_date, s.frequency, today, s.vouched));
   const yearlyOf = (s: { frequency: string; average_amount: number }) => Number(s.average_amount) * (PER_YEAR[s.frequency] ?? 12);
   const bills: Facts["bills"] = recurring.map((s) => {
     const stream = streams.find((x) => x.merchant_name === s.merchant_name) ?? { merchant_name: s.merchant_name, average_amount: s.average_amount };

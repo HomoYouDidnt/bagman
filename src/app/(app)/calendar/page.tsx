@@ -5,6 +5,7 @@ import { loadCalendar } from "@/lib/bills-calendar-load";
 import { dateLabel, money, money0, plural, ymd } from "@/lib/format";
 import { PlannedMoney, type PlannedRow } from "@/components/PlannedMoney";
 import { CalendarReview } from "@/components/CalendarReview";
+import { AddOnce, CalendarChange } from "@/components/CalendarChange";
 import { ForecastCard } from "@/components/ForecastCard";
 import { loadForecast } from "@/lib/cash-forecast-load";
 
@@ -29,10 +30,13 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
   ]);
   const plannedRows = ((planRows ?? []) as PlannedRow[]).map((p) => ({ ...p, amount: Number(p.amount) }));
 
-  const out = cal.events.filter((e) => e.kind !== "income");
+  // A skipped payment stays in view but isn't counted; one already paid counts in the month, not in what's to come.
+  const counted = cal.events.filter((e) => !e.skipped);
+  const out = counted.filter((e) => e.kind !== "income");
   const total = out.reduce((s, e) => s + e.amount, 0);
-  const toCome = out.filter((e) => e.date >= today).reduce((s, e) => s + e.amount, 0);
-  const income = cal.events.filter((e) => e.kind === "income").reduce((s, e) => s + e.amount, 0);
+  const coming = out.filter((e) => e.date >= today && !e.done);
+  const toCome = coming.reduce((s, e) => s + e.amount, 0);
+  const income = counted.filter((e) => e.kind === "income").reduce((s, e) => s + e.amount, 0);
   const byDay = new Map<string, CalEvent[]>();
   for (const e of cal.events) byDay.set(e.date, [...(byDay.get(e.date) ?? []), e]);
 
@@ -43,7 +47,10 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
   while (cells.length % 7) cells.push(null);
   const title = dateLabel(`${month}-01`, { month: "long", year: "numeric" });
   const tag = (e: CalEvent) =>
-    [e.planned ? "Planned" : e.kind === "income" ? "Income" : e.kind === "loan" ? "Loan" : "", e.note].filter(Boolean).join(", ");
+    [e.once ? "One-time" : e.planned ? "Planned" : e.kind === "income" ? "Income" : e.kind === "loan" ? "Loan" : "", e.note,
+      e.movedFrom && `moved from ${dateLabel(e.movedFrom, { month: "short", day: "numeric" })}`].filter(Boolean).join(", ");
+  // What you changed on this payment, for "Put it back".
+  const changed = (e: CalEvent) => (e.skipped ? "You skipped this one." : e.paid ? "You marked this one paid." : e.movedFrom ? "You moved this one." : undefined);
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -62,7 +69,7 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
       <section className="card overflow-hidden">
         {[
           { label: `Bills and payments in ${dateLabel(`${month}-01`, { month: "long" })}`, value: money0(total), sub: plural(out.length, "payment"), good: false },
-          ...(month === thisMonth ? [{ label: "Still to come this month", value: money0(toCome), sub: plural(out.filter((e) => e.date >= today).length, "payment"), good: false }] : []),
+          ...(month === thisMonth ? [{ label: "Still to come this month", value: money0(toCome), sub: plural(coming.length, "payment"), good: false }] : []),
           ...(income >= 1 ? [{ label: "Income expected", value: money0(income), good: true, sub: "" }] : []),
         ].map((s) => (
           <div key={s.label} className="flex items-center justify-between gap-4 px-6 py-4 border-b border-line last:border-0">
@@ -112,13 +119,21 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
               <div className="text-xs text-muted mb-1">{dateLabel(day, { weekday: "short", month: "short", day: "numeric" })}{day === today ? " · today" : ""}</div>
               {list.map((e) => (
                 <div key={e.key} className="flex items-baseline justify-between gap-4 text-sm py-0.5">
-                  <span className="truncate">{e.name}{tag(e) && <span className="text-xs text-muted ml-2">{tag(e)}</span>}</span>
-                  <span className={`tabular font-medium shrink-0 ${e.kind === "income" ? "text-good" : ""}`}>{e.kind === "income" ? "+" : ""}{money(e.amount)}</span>
+                  <span className={`truncate ${e.skipped ? "line-through text-muted" : ""}`}>{e.name}{tag(e) && <span className="text-xs text-muted ml-2">{tag(e)}</span>}</span>
+                  <span className="flex items-baseline gap-3 shrink-0">
+                    {e.item && <CalendarChange e={{ item: e.item, date: e.date, on: e.movedFrom ?? e.date, name: e.name, amount: e.amount, once: e.once ? e.changeId : undefined, changed: changed(e), today }} />}
+                    <span className={`tabular font-medium ${e.kind === "income" ? "text-good" : ""} ${e.skipped ? "line-through text-muted" : ""}`}>{e.kind === "income" ? "+" : ""}{money(e.amount)}</span>
+                  </span>
                 </div>
               ))}
             </div>
           )) : <p className="px-6 py-5 text-sm text-muted">Nothing due this month.</p>}
         </section>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <AddOnce month={month} />
+        {cal.hidden > 0 && <span className="text-xs text-muted">{plural(cal.hidden, "payment")} you hid this month. <Link href="/activity" className="underline">See your changes</Link></span>}
       </div>
 
       <PlannedMoney rows={plannedRows} missing={!!planErr && /planned/.test(planErr.message)} />

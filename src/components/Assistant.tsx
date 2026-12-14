@@ -14,6 +14,7 @@ import { CategoryIcon } from "@/components/Icons";
 import { Merchant } from "@/components/Merchant";
 import { useMoney } from "@/components/Money";
 import { PlannedOffer } from "@/components/PlannedMoney";
+import { DoOffer } from "@/components/DoOffer";
 import { RuleOffer } from "@/components/RuleOffer";
 import { validSave, type GoalPlan } from "@/lib/advice";
 import { BUDGET_CONTEXT } from "@/lib/budget";
@@ -683,7 +684,7 @@ function Next({ qs, onPick }: { qs: string[]; onPick: (q: string) => void }) {
 
 // Tiny markdown: status lines (\u001e) become a step list, "- " bullets, "### " headings, **bold** and links.
 function Reply({ text: raw, live, onPick }: { text: string; live: boolean; onPick?: (answer: string) => void }) {
-  const { body: text, ask, save, budget, rules, planned, breakdown, actions, next } = replyBlocks(raw);
+  const { body: text, ask, save, budget, rules, planned, breakdown, actions, next, todo } = replyBlocks(raw);
   const lines = text.split("\n");
   // Each kind of step once, however many times the model repeats it. The latest stays last, so the spinner stays on it.
   const steps = [...new Set(lines.filter((l) => l.startsWith("\u001e")).map((l) => l.slice(1)).reverse())].reverse();
@@ -725,6 +726,7 @@ function Reply({ text: raw, live, onPick }: { text: string; live: boolean; onPic
       {budget && !live && <BudgetOffer proposed={budget} />}
       {rules && !live && <RuleOffer proposed={rules} />}
       {!!planned.length && !live && <PlannedOffer items={planned} />}
+      {!!todo.length && !live && <DoOffer todo={todo} />}
       {ask && !live && (
         <div className="space-y-2 pt-1">
           <p className="font-medium">{ask.q}</p>

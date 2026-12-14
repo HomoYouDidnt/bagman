@@ -82,7 +82,7 @@ export default async function Dashboard() {
     supabase.from("transactions").select(TXN_SELECT_LIST).eq("user_id", uid).order("date", { ascending: false }).order("id").limit(5),
     supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", uid),
     supabase.rpc("fx_missing"),
-    supabase.from("recurring").select("id, merchant_name, logo_url, average_amount:home_average, next_date").eq("user_id", uid).eq("active", true).eq("is_income", false).neq("status", "TOMBSTONED").gte("next_date", day).lte("next_date", soon).order("next_date").limit(4),
+    supabase.from("recurring").select("id, merchant_name, logo_url, average_amount:home_average, next_date:home_next").eq("user_id", uid).eq("active", true).eq("is_income", false).neq("status", "TOMBSTONED").gte("home_next", day).lte("home_next", soon).order("home_next").limit(4),
     moneyByMonth(supabase, ymd(monthStart(now))),
     categories(),
   ]);
