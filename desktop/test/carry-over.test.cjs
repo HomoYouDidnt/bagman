@@ -18,7 +18,7 @@ const catOf = async (name) => (await q("select c.key from public.transactions t 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "bagman-carry-"));
   chmodSync(dir, 0o777);
-  db = await startDb({ dir: join(dir, "db"), port: 54396, password: "pw-carry", authenticatorPassword: "auth-pw" });
+  db = await startDb({ dir: join(dir, "db"), port: 54394, password: "pw-carry", authenticatorPassword: "auth-pw" });
   execFileSync(process.execPath, ["desktop/test/fixtures/run-migrations.mjs"], { cwd: root, env: { ...process.env, SUPABASE_DB_URL: db.url }, stdio: "ignore" });
   await q("insert into auth.users (id, email) values ($1, 'd@bagman.test')", [uid]);
   const [item] = await q("insert into public.plaid_items (user_id, plaid_item_id, institution_name) values ($1, 'item-test', 'Test Bank') returning id", [uid]);

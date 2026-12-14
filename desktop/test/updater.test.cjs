@@ -260,3 +260,14 @@ test("after a restart, Bagman says whether the version changed and, if not, why"
   assert.equal(u.outcome({ pending, current: "0.3.1", logText: "" }).reason, "the installer never ran");
   assert.equal(u.outcome({ pending: null, current: "0.3.1" }), null);
 });
+
+test("a copy with its own data folder reopens on that folder after updating; a normal copy sets nothing", () => {
+  const sha = "a".repeat(64);
+  const base = { appDir: "C:\\Test\\Bagman-desktop", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.4", pid: 4242, logFile: "C:\\x\\update.log" };
+  const own = u.applyScript({ ...base, dataDir: "C:\\Test\\Mom\u2019s data" });
+  const set = own.indexOf("$env:BAGMAN_DESKTOP_DATA = 'C:\\Test\\Mom\u2019\u2019s data'");
+  assert.ok(set > 0, "the data folder is set, quoted for PowerShell");
+  assert.ok(set < own.indexOf("Start-Process -FilePath (Join-Path $app 'Bagman.exe')"), "before Bagman reopens");
+  assert.doesNotMatch(u.applyScript(base), /BAGMAN_DESKTOP_DATA/);
+  assert.doesNotMatch(u.applyScript({ ...base, dataDir: null }), /BAGMAN_DESKTOP_DATA/);
+});

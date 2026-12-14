@@ -5,7 +5,7 @@ const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorag
 const { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { loadSettings, saveSettings, loadSecrets } = require("./lib/config.cjs");
-const { startServices } = require("./lib/services.cjs");
+const { startServices, ANOTHER_COPY } = require("./lib/services.cjs");
 const { findPostgrest } = require("./lib/postgrest.cjs");
 const { dailyBackup } = require("./lib/backup.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
@@ -32,6 +32,7 @@ const startHidden = process.argv.includes("--hidden");
 let win = null;
 let tray = null;
 let services = null;
+let secondCopy = false; // this copy found another Bagman already open
 let settings = null;
 let secrets = null;
 let quitting = false;
@@ -112,6 +113,8 @@ function createWindow() {
   win.on("close", (e) => {
     if (quitting) return;
     e.preventDefault();
+    // A copy that couldn't start because another Bagman is open has nothing to keep running in the tray.
+    if (secondCopy && !services) return void quit();
     win.hide();
     if (!settings.toldAboutTray) {
       settings.toldAboutTray = true;
@@ -194,6 +197,7 @@ async function start() {
   } catch (e) {
     log(`[desktop] start failed: ${e?.stack ?? e}`);
     services = null;
+    secondCopy = e?.code === ANOTHER_COPY;
     say(`error:${e?.message ?? "Bagman couldn't start."}`);
     if (!win.isVisible()) win.show();
   }
@@ -360,7 +364,7 @@ async function applyUpdate() {
   const script = join(dir, `apply-${v}.ps1`);
   const launcher = join(dir, "launch-update.ps1");
   // With a byte-order mark, Windows PowerShell reads the scripts as UTF-8, so a name like José in a path survives.
-  writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile }), "utf8");
+  writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile, dataDir: process.env.BAGMAN_DESKTOP_DATA || null }), "utf8");
   writeFileSync(launcher, "\ufeff" + updater.launchScript({ applyFile: script }), "utf8");
   let from = 0;
   try { from = statSync(logFile).size; } catch {}

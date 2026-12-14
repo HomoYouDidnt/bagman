@@ -31,6 +31,15 @@ async function freePort(from, span = 1) {
   throw new Error(`No free port near ${from}`);
 }
 
+// Two copies of Bagman can't run at once: they'd both need the one address its pages talk to. Keep the open one;
+// this message is for the copy that couldn't start.
+const ANOTHER_COPY = "ANOTHER_COPY";
+function anotherCopy(port) {
+  const e = new Error(`Another Bagman is already open on this computer (it's using port ${port}), and only one can run at a time. Keep that one: close this window and this copy quits. Your data is safe in the open one.`);
+  e.code = ANOTHER_COPY;
+  return e;
+}
+
 /**
  * dataDir    the app's data folder (database, keys file, backups, logs)
  * appDir     Bagman's built server (server.js, supabase/migrations)
@@ -45,6 +54,9 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
     stops.length = 0;
   };
   try {
+    // Another Bagman already holds the address the pages are built for. Say so before starting anything, so this copy
+    // doesn't set up a database it can't use.
+    if (!(await portFree(gatewayPort))) throw anotherCopy(gatewayPort);
     const nextPort = await freePort(3210);
     const siteUrl = `http://127.0.0.1:${nextPort}`;
     const desktopKey = randomBytes(32).toString("base64url");
@@ -75,7 +87,7 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
     } else throw new Error("Bagman hasn't set up its database yet.");
 
     await gateway.listen().catch((e) => {
-      throw new Error(e.code === "EADDRINUSE" ? `Port ${gatewayPort} is in use. Is another copy of Bagman open?` : e.message);
+      throw e.code === "EADDRINUSE" ? anotherCopy(gatewayPort) : new Error(e.message);
     });
     stops.push(gateway.close);
 
@@ -134,4 +146,4 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
   }
 }
 
-module.exports = { startServices, freePort, GATEWAY_PORT, PLACEHOLDER_KEY };
+module.exports = { startServices, freePort, portFree, anotherCopy, ANOTHER_COPY, GATEWAY_PORT, PLACEHOLDER_KEY };

@@ -141,9 +141,10 @@ const ps = (s) => `'${String(s).replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q
 
 // The PowerShell that runs after Bagman closes: checks the zip again, unpacks it beside the app's folder, swaps the
 // folders (the old one is kept as <folder>-before-<version>, and only the newest such copy is kept), and opens
-// Bagman again. On any failure it puts the old folder back and opens that. Data in %APPDATA%\Bagman isn't touched;
-// the app took a backup before closing.
-function applyScript({ appDir, zip, sha256, version, pid, logFile }) {
+// Bagman again. On any failure it puts the old folder back and opens that. A copy started with its own data folder
+// (BAGMAN_DESKTOP_DATA) reopens on that folder too, since the reopen runs from Task Scheduler, which doesn't pass it
+// along. The data folder isn't touched; the app took a backup before closing.
+function applyScript({ appDir, zip, sha256, version, pid, logFile, dataDir = null }) {
   return `$ErrorActionPreference = 'Stop'
 $app = ${ps(appDir)}; $zip = ${ps(zip)}; $want = ${ps(sha256.toUpperCase())}; $ver = ${ps(version)}; $log = ${ps(logFile)}
 function Say($m) { Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format o), $m) }
@@ -174,7 +175,8 @@ try {
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "opening Bagman"
-Start-Process -FilePath (Join-Path $app 'Bagman.exe')
+${dataDir ? `$env:BAGMAN_DESKTOP_DATA = ${ps(dataDir)}
+` : ""}Start-Process -FilePath (Join-Path $app 'Bagman.exe')
 `;
 }
 
