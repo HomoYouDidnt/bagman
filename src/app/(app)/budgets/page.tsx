@@ -2,9 +2,12 @@ import { SlidersHorizontal } from "lucide-react";
 import { AskButton } from "@/components/Assistant";
 import { BudgetEditor, type BudgetCat } from "@/components/BudgetEditor";
 import { EmptyBank } from "@/components/EmptyBank";
+import { TaperCard } from "@/components/TaperCard";
 import { budgetContext, median, monthList, suggest, type MonthSpend } from "@/lib/budget";
 import { categories, getUser, moneyByMonth, sumOf, today, typicalMonthly } from "@/lib/data";
 import { monthStart, ymd } from "@/lib/format";
+import { categoryEssential, type TaperSetting } from "@/lib/taper";
+import { loadTaper } from "@/lib/taper-load";
 
 // Budgets: tracked against this month with a pace marker. Suggestions come from the full months of data (up to 3, the
 // ones the typical month uses), the middle value per category, never below this month's spending so far. Income is the typical month every page shows (typicalMonthly).
@@ -17,12 +20,20 @@ export default async function Budgets({ searchParams }: { searchParams: Promise<
   const now = await today();
   const thisMonth = ymd(monthStart(now)).slice(0, 7);
   const lastMonth = ymd(monthStart(now, -1)).slice(0, 7);
-  const [txns, cats, saved, typical] = await Promise.all([
+  const taperSetting = (user!.user_metadata?.taper ?? null) as TaperSetting | null;
+  const [txns, cats, saved, typical, taperView, taperCats] = await Promise.all([
     moneyByMonth(supabase, ymd(monthStart(now, -Math.max(3, now.getUTCMonth())))), // own rows, totalled in SQL: 3 months, or back to January
     categories(),
     supabase.from("budgets").select("category_id, amount"),
     typicalMonthly(supabase, user!.id, ymd(now)),
+    loadTaper(supabase, user!.id, taperSetting, ymd(now)),
+    supabase.from("categories").select("id, key, kind, label, essential").eq("kind", "spend").order("label"),
   ]);
+  const taper = (
+    <TaperCard view={taperView} setting={taperSetting} today={ymd(now)}
+      cats={((taperCats.data ?? []) as { id: string; key: string; kind: string; label: string; essential: boolean | null }[])
+        .map((c) => ({ id: c.id, label: c.label, essential: categoryEssential(c, taperSetting?.essential ?? {}) }))} />
+  );
 
   const threeMonthsAgo = ymd(monthStart(now, -3)).slice(0, 7);
   const past = txns.filter((r) => !r.month.startsWith(thisMonth) && r.month.slice(0, 7) >= threeMonthsAgo);
@@ -76,6 +87,6 @@ export default async function Budgets({ searchParams }: { searchParams: Promise<
           <span className="block text-sm text-muted">It compares your budget with what you really spend and suggests where to cut.</span>
         </span>
       </AskButton>
-    } />
+    } taper={taper} />
   );
 }

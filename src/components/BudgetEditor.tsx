@@ -23,7 +23,7 @@ export type BudgetCat = { id: string; label: string; icon: string; color: string
 // Bars use the app's chart blue, like the rest of the app; only an overspend turns red.
 const TEXT = { ok: "text-muted", near: "text-ink", over: "text-bad" };
 
-export function BudgetEditor({ basis, cats: all, initial, year, range, today, income, now, tableMissing, aside }: { basis: string; cats: BudgetCat[]; initial: Record<string, number>; year: MonthSpend[]; range: BudgetRange | null; today: string; income: number; now: string; tableMissing: boolean; aside?: React.ReactNode }) {
+export function BudgetEditor({ basis, cats: all, initial, year, range, today, income, now, tableMissing, aside, taper }: { basis: string; cats: BudgetCat[]; initial: Record<string, number>; year: MonthSpend[]; range: BudgetRange | null; today: string; income: number; now: string; tableMissing: boolean; aside?: React.ReactNode; taper?: React.ReactNode }) {
   const { money0, dateLabel } = useMoney();
   const root = useRef<HTMLDivElement>(null);
   const [budgets, setBudgets] = useState(initial);
@@ -148,6 +148,7 @@ export function BudgetEditor({ basis, cats: all, initial, year, range, today, in
         {sheets}
       </div>
       <AskBudget cats={budgeted} budgets={budgets} />
+      {taper}
       {aside}
       </div>
     );
@@ -259,7 +260,10 @@ export function BudgetEditor({ basis, cats: all, initial, year, range, today, in
             )}
           </section>
         </div>
-        {aside}
+        <div className="space-y-6">
+          {taper}
+          {aside}
+        </div>
       </div>
       {sheets}
     </div>

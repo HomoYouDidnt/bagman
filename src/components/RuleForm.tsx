@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, CalendarDays, DollarSign, EyeOff, Landmark, type LucideIcon, Pencil, Shapes, Tags, Type, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, DollarSign, EyeOff, Gauge, Landmark, type LucideIcon, Pencil, Shapes, Tags, Type, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Dropdown } from "@/components/Dropdown";
 import { CategoryIcon } from "@/components/Icons";
@@ -14,7 +14,7 @@ import { findsSomething, matches, mergeTags, type Rule } from "@/lib/rules";
 import { createClient } from "@/utils/supabase/client";
 
 export type Draft = Omit<Rule, "id"> & { id?: string };
-export const emptyRule = (x: Partial<Draft> = {}): Draft => ({ match: "", amount_min: null, amount_max: null, account_id: null, day_from: null, day_to: null, category_id: null, rename: null, ignore: null, add_tags: null, ...x });
+export const emptyRule = (x: Partial<Draft> = {}): Draft => ({ match: "", amount_min: null, amount_max: null, account_id: null, day_from: null, day_to: null, category_id: null, rename: null, ignore: null, add_tags: null, essential: null, ...x });
 
 type Match = { id: string; date: string; name: string; merchant_name: string | null; custom_name: string | null; logo_url: string | null; amount: number; currency: string | null; account_id: string; tags: string[] | null };
 
@@ -45,6 +45,7 @@ export async function saveRule(d: Draft, applyPast: boolean): Promise<{ error?: 
   const row = {
     match: d.match.trim(), amount_min: d.amount_min, amount_max: d.amount_max, account_id: d.account_id || null, day_from: d.day_from ?? null, day_to: d.day_to ?? null, direction: d.direction ?? null,
     category_id: d.category_id, rename: d.rename?.trim() || null, ignore: d.ignore, add_tags: d.add_tags?.length ? d.add_tags : null,
+    essential: d.essential ?? null,
   };
   const { error } = d.id ? await supabase.from("rules").update(row).eq("id", d.id) : await supabase.from("rules").insert(row);
   if (error) return { error: /rules|column/.test(error.message) ? "Rules need a database update. Open Setup to run it." : "Couldn't save the rule.", updated: 0 };
@@ -88,7 +89,7 @@ export function RuleDialog({ initial, cats, allTags, onClose, onDone }: { initia
   const [d, setD] = useState(initial);
   const [on, setOn] = useState({
     name: !!initial.match.trim(), amount: initial.amount_min != null || initial.amount_max != null, account: !!initial.account_id, date: initial.day_from != null || initial.day_to != null,
-    category: !!initial.category_id, rename: !!initial.rename, tags: !!initial.add_tags?.length, ignore: !!initial.ignore,
+    category: !!initial.category_id, rename: !!initial.rename, tags: !!initial.add_tags?.length, ignore: !!initial.ignore, essential: initial.essential != null,
   });
   const turn = (k: keyof typeof on) => (v: boolean) => setOn({ ...on, [k]: v });
   const [min, setMin] = useState(initial.amount_min?.toString() ?? "");
@@ -112,11 +113,12 @@ export function RuleDialog({ initial, cats, allTags, onClose, onDone }: { initia
     day_from: on.date ? day(dayFrom) : null, day_to: on.date ? day(dayTo) : null,
     category_id: on.category ? d.category_id : null, rename: on.rename ? d.rename : null,
     add_tags: on.tags ? d.add_tags : null, ignore: on.ignore ? true : null,
+    essential: on.essential ? d.essential ?? true : null,
   };
   const badAmount = draft.amount_min != null && draft.amount_max != null && draft.amount_min > draft.amount_max;
   const badDay = on.date && ((dayFrom.trim() !== "" && day(dayFrom) == null) || (dayTo.trim() !== "" && day(dayTo) == null));
   const canContinue = findsSomething(draft) && !badAmount && !badDay;
-  const doesSomething = !!draft.category_id || !!draft.rename?.trim() || draft.ignore != null || !!draft.add_tags?.length;
+  const doesSomething = !!draft.category_id || !!draft.rename?.trim() || draft.ignore != null || !!draft.add_tags?.length || draft.essential != null;
   const key = JSON.stringify([draft.match, draft.amount_min, draft.amount_max, draft.account_id, draft.day_from, draft.day_to]);
 
   // Own accounts, for "Filter by account".
@@ -212,6 +214,15 @@ export function RuleDialog({ initial, cats, allTags, onClose, onDone }: { initia
                 <TagEditor value={d.add_tags ?? []} onChange={(add_tags) => setD({ ...d, add_tags })} all={allTags} autoFocus />
               </Option>
               <Option icon={EyeOff} label="Hide from totals" on={on.ignore} set={turn("ignore")} />
+              <Option icon={Gauge} label="Essential or optional" on={on.essential} set={turn("essential")}>
+                <div role="radiogroup" aria-label="Essential or optional" className="grid grid-cols-2 gap-2">
+                  {([[true, "Essential"], [false, "Optional"]] as const).map(([v, label]) => (
+                    <button key={label} type="button" role="radio" aria-checked={(d.essential ?? true) === v} onClick={() => setD({ ...d, essential: v })}
+                      className={`rounded-xl border px-3 py-2 text-sm ${(d.essential ?? true) === v ? "border-ink font-medium" : "border-line text-muted"}`}>{label}</button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted">For the spending taper on Budgets: wins over the category. Past transactions follow it on their own.</p>
+              </Option>
               <label className="flex items-center gap-3 text-sm cursor-pointer px-1 pt-2">
                 <input type="checkbox" checked={applyPast} onChange={(e) => setApplyPast(e.target.checked)} className="size-4 accent-[var(--color-ink)]" />
                 Also update {loading || found == null ? "past transactions" : plural(n, "past transaction")}

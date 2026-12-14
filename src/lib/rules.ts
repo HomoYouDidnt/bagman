@@ -4,9 +4,10 @@ export type Rule = {
   account_id?: string | null; day_from?: number | null; day_to?: number | null; // migration 0020
   direction?: "in" | "out" | null; // migration 0026
   category_id: string | null; rename: string | null; ignore: boolean | null; add_tags: string[] | null;
+  essential?: boolean | null; // migration 0047: the store is essential (true) or optional (false) for the spending taper
 };
 /** The columns every rules query selects. */
-export const RULE_COLS = "id, match, amount_min, amount_max, account_id, day_from, day_to, direction, category_id, rename, ignore, add_tags";
+export const RULE_COLS = "id, match, amount_min, amount_max, account_id, day_from, day_to, direction, category_id, rename, ignore, add_tags, essential";
 type T = { name: string; merchant_name?: string | null; amount: number; account_id?: string | null; date?: string | null };
 type Find = Pick<Rule, "match" | "amount_min" | "amount_max" | "account_id" | "day_from" | "day_to" | "direction">;
 export type RulePatch = { category_id?: string; custom_name?: string; ignored?: boolean; tags?: string[] };

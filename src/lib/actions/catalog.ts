@@ -141,6 +141,8 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "budget.set", title: "Change budgets", tier: "tap", ai: "block", block: "budget", page: "/budgets",
     ui: ["BudgetOffer.tsx budgets", "BudgetOffer.tsx categories", "MoneyPlan.tsx budgets"],
     args: z.object({}).strict(), describe: () => "Offer budget changes." }),
+  def({ id: "taper.set", title: "Set the spending taper", tier: "tap", ai: "open", page: "/budgets", ui: ["TaperCard.tsx meta"],
+    args: z.object({}).strict(), describe: () => "Open Budgets to set the spending taper's speed, floor and essential categories." }),
   def({ id: "plan.move", title: "Mark a plan step done or skipped", tier: "tap", ai: "open", page: "/plan", ui: ["MoneyPlan.tsx plan_moves", "POST /api/plan"],
     args: z.object({}).strict(), describe: () => "Open your plan." }),
   def({ id: "profile.save", title: "Save to your money profile", tier: "tap", ai: "block", block: "save", page: "/settings",

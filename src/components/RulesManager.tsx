@@ -75,6 +75,7 @@ export function RulesManager({ rules, counts, cats, allTags, accounts, missing }
                     {r.rename && <span className={pill}>Rename to <span className="text-ink font-medium">{r.rename}</span></span>}
                     {!!r.add_tags?.length && <span className={pill}>Add {r.add_tags.length === 1 ? "tag" : "tags"} <span className="text-ink font-medium">{r.add_tags.join(", ")}</span></span>}
                     {r.ignore && <span className={pill}><EyeOff size={12} /> Hide from totals</span>}
+                    {r.essential != null && <span className={pill}>Taper: <span className="text-ink font-medium">{r.essential ? "essential" : "optional"}</span></span>}
                   </div>
                 </div>
                 <ChevronRight size={18} className="text-muted shrink-0" />

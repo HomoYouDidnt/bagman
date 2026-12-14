@@ -925,3 +925,56 @@ test("0.4.5 database fixes: a cancel dated ahead, every three months, twice a mo
     if (made.accounts.length) await q("delete from public.accounts where id = any($1)", [made.accounts]);
   }
 });
+
+test("0.4.6 spending taper: essential defaults, a rule that only marks a store, no do-nothing rules, and the Budgets card", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const flags = Object.fromEntries((await q("select key, essential from public.categories where user_id is null and key in ('GROCERIES','RENT_AND_UTILITIES','ENTERTAINMENT','FOOD_AND_DRINK')")).rows.map((r) => [r.key, r.essential]));
+  assert.deepEqual(flags, { GROCERIES: true, RENT_AND_UTILITIES: true, ENTERTAINMENT: false, FOOD_AND_DRINK: false });
+  const madeRules = [];
+  try {
+    // A rule that only says "this store is essential" is a rule that does something.
+    const only = await rest("/rules?select=id,essential", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify({ match: "demo power co", essential: true }) });
+    assert.equal(only.status, 201, await only.clone().text());
+    madeRules.push((await only.json())[0].id);
+    // Counter-example from 0010: with no tags, cardinality(null) is null and the old check let a rule that does nothing in.
+    for (const body of [{ match: "demo nothing" }, { match: "demo nothing", add_tags: [] }]) {
+      const r = await rest("/rules?select=id", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify(body) });
+      if (r.status < 300) madeRules.push(...(await r.json()).map((x) => x.id));
+      assert.ok(r.status >= 400, `a rule that does nothing (${JSON.stringify(body)}) was saved: ${r.status}`);
+    }
+
+    // Six weeks of spending, then the taper on Steady from today: the Budgets card shows an allowance.
+    const fun = (await q("select id from public.categories where user_id is null and key = 'ENTERTAINMENT'")).rows[0].id;
+    const [{ id: accountId }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+    const today = appToday();
+    const back = (d) => new Date(Date.parse(`${today}T00:00:00Z`) - d * 864e5).toISOString().slice(0, 10);
+    const rows = [];
+    for (let w = 1; w <= 6; w++) rows.push({ account_id: accountId, date: back(7 * w), amount: 40 + w, name: "DEMO ARCADE", merchant_name: "Demo Arcade", manual: true, category_id: fun },
+      { account_id: accountId, date: back(7 * w + 1), amount: 90, name: "DEMO POWER CO", merchant_name: "Demo Power Co", manual: true, category_id: fun });
+    const add = await rest("/transactions?select=id", { method: "POST", bearer: token, headers: { prefer: "return=representation" }, body: JSON.stringify(rows) });
+    assert.equal(add.status, 201, await add.clone().text());
+    const txIds = (await add.json()).map((r) => r.id);
+    try {
+      const set = await fetch(`${GW}/auth/v1/admin/users/${userId}`, { method: "PUT", headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ user_metadata: { profile: { country: "US", currency: "USD", onboarding: "done" }, taper: { level: "steady", start: today, floor: 0.5 } } }) });
+      assert.equal(set.status, 200, await set.clone().text());
+      // The app reads settings from the session, so sign in again the way the app does to pick the setting up.
+      const r = await fetch(`${svc.siteUrl}/auth/desktop?k=${svc.desktopKey}&next=/budgets`, { redirect: "manual" });
+      const fresh = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+      const page = await fetch(`${svc.siteUrl}/budgets`, { headers: { cookie: fresh } });
+      const body = await page.text();
+      assert.equal(page.status, 200, logs.slice(-20).join("\n"));
+      assert.doesNotMatch(body, /Application error|Something went wrong/i);
+      assert.match(body, /Spending taper/);
+      assert.match(body, /aria-checked="true"[^>]*>Steady</, "the speed picked shows as picked");
+      assert.match(body, /Allowance/, "with 6 weeks of spending there's an allowance");
+      assert.doesNotMatch(body, /needs 4 weeks/);
+    } finally {
+      await q("delete from public.transactions where id = any($1)", [txIds]);
+      await fetch(`${GW}/auth/v1/admin/users/${userId}`, { method: "PUT", headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ user_metadata: { profile: { country: "US", currency: "USD", onboarding: "done" }, taper: null } }) });
+    }
+  } finally {
+    if (madeRules.length) await q("delete from public.rules where id = any($1)", [madeRules]);
+  }
+});
