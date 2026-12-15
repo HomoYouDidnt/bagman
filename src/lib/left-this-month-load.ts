@@ -11,7 +11,7 @@ export async function loadLeft(supabase: SupabaseClient, uid: string, today: str
     loadCalendar(supabase, uid, today.slice(0, 7), today),
     supabase.from("accounts").select("id, type, subtype, included, balance:home_balance, bank:balance, available_balance").eq("user_id", uid).in("type", ["depository", "credit"]),
     supabase.from("transactions").select("account_id, amount, category:categories(kind), account:accounts!inner(type)")
-      .eq("user_id", uid).eq("account.type", "credit").eq("ignored", false).gte("date", `${today.slice(0, 7)}-01`).lte("date", today),
+      .eq("user_id", uid).eq("tracked", true).eq("account.type", "credit").eq("ignored", false).gte("date", `${today.slice(0, 7)}-01`).lte("date", today),
   ]);
   if (error || e2) throw new Error((error ?? e2)!.message);
   const spent = new Map<string, number>();

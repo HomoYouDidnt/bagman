@@ -3,7 +3,8 @@ import { addDays, billsCalendar, calLoan, shiftMonth, stillOwed, type CalChange,
 
 // Loads one month of the bills calendar for a user: the recurring charges Bagman found, hand-added loans
 // (Affirm and the like) on their usual day, and planned money typed in by hand (a roommate's share of a bill). Shared by the Calendar page, Home's "left this month" and the desktop
-// app's bill reminders, so all three agree.
+// app's bill reminders, so all three agree. An account you switched off (migration 0048) brings nothing: not its
+// repeat charges, not a hand-added loan, not the money that already moved on it.
 type Row = {
   id: string; merchant_name: string; frequency: string; average_amount: number; last_date: string | null; next_date: string | null;
   is_income: boolean; active: boolean; status: string | null; category: { key: string } | null; account: { type: string } | null;
@@ -18,13 +19,13 @@ const one = <T,>(x: T | T[] | null) => (Array.isArray(x) ? x[0] ?? null : x);
 export async function loadCalendar(supabase: SupabaseClient, uid: string, month: string, today: string): Promise<CalMonth> {
   const thisMonth = month === today.slice(0, 7);
   const [{ data: rec, error }, { data: acc }, { data: plan, error: pe }, { data: moved }, { data: chg, error: ce }, { data: aff }] = await Promise.all([
-    supabase.from("recurring").select(REC).eq("user_id", uid),
-    supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, pay_next, pay_by_hand, cal_review").eq("user_id", uid).eq("type", "loan"),
+    supabase.from("recurring").select(REC).eq("user_id", uid).eq("home_tracked", true),
+    supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, pay_next, pay_by_hand, cal_review").eq("user_id", uid).eq("type", "loan").eq("included", true),
     supabase.from("planned").select("id, name, amount, income, day, active").eq("user_id", uid),
     // This month's money in and out so far (pending too), on every account but loans: a hand-added item that arrived
     // early, or a bill due in the last week that has already come out (on a card or from checking).
     thisMonth
-      ? supabase.from("transactions").select("date, amount, account:accounts!inner(type)").eq("user_id", uid).neq("account.type", "loan")
+      ? supabase.from("transactions").select("date, amount, account:accounts!inner(type)").eq("user_id", uid).eq("tracked", true).neq("account.type", "loan")
           .eq("ignored", false).gte("date", `${month}-01`).lte("date", today)
       : Promise.resolve({ data: [] }),
     supabase.from("cal_changes").select("id, item, op, on_date, to_date, name, amount, income").eq("user_id", uid),

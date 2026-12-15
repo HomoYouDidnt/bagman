@@ -18,8 +18,8 @@ export async function loadForecast(supabase: SupabaseClient, uid: string, today:
   const [cals, { data: accounts, error }, { data: spent, error: e2 }] = await Promise.all([
     Promise.all(months.map((m) => loadCalendar(supabase, uid, m, today))),
     supabase.from("accounts").select("type, subtype, included, balance:home_balance").eq("user_id", uid).eq("type", "depository"),
-    supabase.from("transactions").select("name, merchant_name, custom_name, amount, category:categories(kind), account:accounts!inner(type, included)")
-      .eq("user_id", uid).eq("ignored", false).eq("account.type", "depository").eq("account.included", true).gt("amount", 0).gte("date", since).lte("date", today).limit(5000),
+    supabase.from("transactions").select("name, merchant_name, custom_name, amount, category:categories(kind), account:accounts!inner(type)")
+      .eq("user_id", uid).eq("tracked", true).eq("ignored", false).eq("account.type", "depository").gt("amount", 0).gte("date", since).lte("date", today).limit(5000),
   ]);
   if (error || e2) throw new Error((error ?? e2)!.message);
   const cash = leftBalances((accounts ?? []) as LeftAccount[]).cash;

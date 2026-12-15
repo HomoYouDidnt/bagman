@@ -14,6 +14,7 @@ export default async function Rules() {
     allTags(),
     supabase.from("accounts").select("id, name, custom_name, mask").eq("user_id", user!.id).order("name"),
     // Own rows only, paged past the 1000-row cap, so each count is every transaction the rule matches.
+    // every account: a rule files charges on every account, so it counts them all
     // ponytail: counts in JS over every own row; move to SQL if a user reaches 100k+ transactions.
     allRows<Row>((from, to) => supabase.from("transactions").select("name, merchant_name, amount, account_id, date").eq("user_id", user!.id).order("id").range(from, to)),
   ]);

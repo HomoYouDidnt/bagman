@@ -69,6 +69,7 @@ export default async function Accounts() {
   // How far back each bank's transactions go, so a short history doesn't read as a strange month.
   const since = new Map(await Promise.all(items.map(async (i) => {
     const ids = i.accounts.map((a) => a.id);
+    // every account: only the date each bank's history starts
     const { data: first } = ids.length ? await supabase.from("transactions").select("date").in("account_id", ids).order("date").limit(1) : { data: [] };
     return [i.id, (first?.[0]?.date as string | undefined) ?? null] as const;
   })));

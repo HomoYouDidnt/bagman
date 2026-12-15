@@ -31,6 +31,7 @@ export async function GET(req: Request) {
   }
   const rows: ExportTxn[] = [];
   for (let at = 0; at < MAX; at += STEP) {
+    // every account: the export is every row, like the Transactions list
     let query = supabase.from("transactions").select(SELECT).eq("user_id", user.id).order("date", { ascending: false }).order("id").range(at, at + STEP - 1);
     if (q) query = query.or(`name.ilike.%${q}%,merchant_name.ilike.%${q}%,custom_name.ilike.%${q}%`);
     if (category) query = ids.length ? query.or(`category_id.eq.${category},id.in.(${ids.join(",")})`) : query.eq("category_id", category);

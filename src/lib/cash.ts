@@ -19,6 +19,7 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
     supabase.from("accounts").select(ACCT_COLS).eq("user_id", uid),
     supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income").eq("home_active", true).eq("user_id", uid),
     moneyByMonth(supabase, start),
+    // every account: only the date your history starts
     supabase.from("transactions").select("date").eq("user_id", uid).gte("date", start).order("date").limit(1),
     typicalMonthly(supabase, uid, today),
     // The calendar's next 45 days (a paycheck is rarely further off): the bills safe to spend takes off.

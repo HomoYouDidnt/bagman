@@ -11,13 +11,14 @@ export async function loadTaper(supabase: SupabaseClient, uid: string, setting: 
   const begin = setting?.start && setting.start < today ? setting.start : today;
   const since = new Date(Date.parse(`${begin}T00:00:00Z`) - 100 * 864e5).toISOString().slice(0, 10);
   const [txns, cats, rules, streams, plans, events, paid, first] = await Promise.all([
-    allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", uid).gte("date", since).lte("date", today).order("id").range(a, b)),
+    allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", uid).eq("tracked", true).gte("date", since).lte("date", today).order("id").range(a, b)),
     supabase.from("categories").select("id, key, kind, essential, user_id"),
     supabase.from("rules").select(`${RULE_COLS}, essential`).eq("user_id", uid).order("created_at", { ascending: false }),
-    supabase.from("recurring").select("merchant_name, amount:home_average, frequency:home_frequency, category_id:home_category, active:home_active, is_income").eq("user_id", uid),
+    supabase.from("recurring").select("merchant_name, amount:home_average, frequency:home_frequency, category_id:home_category, active:home_active, is_income").eq("user_id", uid).eq("home_tracked", true),
     supabase.from("affirm_plans").select("loan_id, merchant, amount").eq("user_id", uid),
     supabase.from("affirm_events").select("loan_id, event_date").eq("user_id", uid).eq("kind", "plan").not("event_date", "is", null),
     allRows<{ transaction_id: string }>((a, b) => supabase.from("loan_payments").select("transaction_id").eq("user_id", uid).order("transaction_id").range(a, b)),
+    // every account: only the date your history starts
     supabase.from("transactions").select("date").eq("user_id", uid).order("date").limit(1),
   ]);
   for (const r of [cats, rules, streams, plans, events, first]) if (r.error) throw new Error(r.error.message);

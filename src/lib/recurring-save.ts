@@ -19,7 +19,8 @@ export async function saveFoundRecurring(userId: string, today: string) {
   const since = new Date(Date.parse(today) - 400 * 864e5).toISOString().slice(0, 10);
   const [txns, { data: streams }, { data: cats }] = await Promise.all([
     allRows<Txn>((f, t) => db.from("transactions").select("name, merchant_name, amount, date, account_id, category:categories(key, id), account:accounts(type)")
-      .eq("user_id", userId).eq("ignored", false).gte("date", since).order("id").range(f, t)),
+      .eq("user_id", userId).eq("tracked", true).eq("ignored", false).gte("date", since).order("id").range(f, t)),
+    // every account: the copies already saved, to update them
     db.from("recurring").select("id, plaid_stream_id, merchant_name, is_income, frequency, last_date, next_date, status").eq("user_id", userId),
     db.from("categories").select("id, key").is("user_id", null),
   ]);

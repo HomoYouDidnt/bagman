@@ -22,10 +22,11 @@ export async function GET() {
     supabase.from("accounts").select("id, type, manual").eq("user_id", uid),
     supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, is_income, next_date:home_next, category:home_category(key)").eq("user_id", uid).eq("home_active", true),
     supabase.from("categories").select("id, label"),
+    // every account: only the date your history starts
     supabase.from("transactions").select("date").eq("user_id", uid).order("date").limit(1),
     moneyByMonth(supabase, ymd(monthStart(now, -3))),
     // Card or loan interest, the For you page's rule.
-    allRows<{ amount: number }>((a, b) => supabase.from("transactions").select("amount").eq("user_id", uid).eq("ignored", false).gt("amount", 0).gte("date", since90)
+    allRows<{ amount: number }>((a, b) => supabase.from("transactions").select("amount").eq("user_id", uid).eq("tracked", true).eq("ignored", false).gt("amount", 0).gte("date", since90)
       .or("plaid_category.eq.BANK_FEES_INTEREST_CHARGE,name.ilike.*interest charge*").order("id").range(a, b)),
   ]);
 

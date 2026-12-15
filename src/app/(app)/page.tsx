@@ -80,12 +80,13 @@ export default async function Dashboard() {
 
   // Own rows only: an account a partner shares is on the Accounts page, not in your totals.
   const [{ data: recent }, { data: accounts }, { data: noRate }, upcoming, { data: logos }, rows, cats] = await Promise.all([
-    supabase.from("transactions").select(TXN_SELECT_LIST).eq("user_id", uid).order("date", { ascending: false }).order("id").limit(5),
+    supabase.from("transactions").select(TXN_SELECT_LIST).eq("user_id", uid).eq("tracked", true).order("date", { ascending: false }).order("id").limit(5),
     supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", uid),
     supabase.rpc("fx_missing"),
     // The calendar's next two weeks, the same list the Calendar page and the check-in show: your moves and skips,
     // Affirm's schedule, planned money, and a bill due that hasn't come out yet.
     loadUpcoming(supabase, uid, day, 14),
+    // every account: logos only
     supabase.from("recurring").select("id, logo_url").eq("user_id", uid).not("logo_url", "is", null),
     moneyByMonth(supabase, ymd(monthStart(now))),
     categories(),

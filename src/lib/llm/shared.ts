@@ -140,7 +140,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
       description: "Total spending by category, income, and top merchants between two dates (inclusive). Excludes ignored transactions and transfers.",
       schema: z.object({ from: z.string().describe("YYYY-MM-DD"), to: z.string().describe("YYYY-MM-DD") }),
       run: async ({ from, to }) => {
-        const txns = expandSplits(await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", from).lte("date", to).order("id").range(a, b)));
+        const txns = expandSplits(await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", from).lte("date", to).order("id").range(a, b)));
         const spend = txns.filter(isSpend);
         const byCat: Record<string, number> = {};
         const byMerchant: Record<string, number> = {};
@@ -168,7 +168,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
         limit: z.number().int().min(1).max(200).default(50),
       }),
       run: async ({ query, tag, from, to, limit }) => {
-        let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).order("date", { ascending: false }).limit(limit);
+        let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).order("date", { ascending: false }).limit(limit);
         if (query) {
           const s = query.replace(/[%,()]/g, " ");
           q = q.or(`name.ilike.%${s}%,merchant_name.ilike.%${s}%,custom_name.ilike.%${s}%`);
@@ -188,7 +188,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
         const { data } = await supabase
           .from("recurring")
           .select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active:home_active, status, ended_on")
-          .eq("user_id", userId)
+          .eq("user_id", userId).eq("home_tracked", true)
           .neq("status", "TOMBSTONED");
         return JSON.stringify(data ?? []);
       },

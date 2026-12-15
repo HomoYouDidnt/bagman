@@ -34,7 +34,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       description: `Spending by month and category, money received, and top merchants, for whole months between two dates. ${SEES}`,
       schema: z.object({ from: z.string().describe("YYYY-MM or YYYY-MM-DD; widened to the whole month"), to: z.string().describe("YYYY-MM or YYYY-MM-DD; widened to the whole month") }),
       run: async ({ from, to }) => {
-        const txns = await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", monthStart(from)).lte("date", monthEnd(to)).order("id").range(a, b));
+        const txns = await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", monthStart(from)).lte("date", monthEnd(to)).order("id").range(a, b));
         return JSON.stringify(spendSummary(expandSplits(txns).map(toRow), await names()));
       },
     }),
@@ -50,7 +50,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       run: async ({ query, tag, from, to }) => {
         const n = await names();
         const rows = await allRows<Txn>((a, b) => {
-          let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId);
+          let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true);
           if (query) {
             const s = unmask(query, n).replace(/[%,()]/g, " ");
             q = q.or(`name.ilike.%${s}%,merchant_name.ilike.%${s}%,custom_name.ilike.%${s}%`);
@@ -69,7 +69,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       schema: z.object({}),
       run: async () => {
         const [{ data }, { txns }] = await Promise.all([
-          supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income, active:home_active").eq("user_id", userId).neq("status", "TOMBSTONED"),
+          supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income, active:home_active").eq("user_id", userId).eq("home_tracked", true).neq("status", "TOMBSTONED"),
           loadStreams(supabase, userId),
         ]);
         const streams = (data ?? []).map((s) => ({ ...s, average_amount: Number(s.average_amount), category: categoryOf(s, txns) }));

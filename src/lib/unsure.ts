@@ -58,7 +58,7 @@ export function toCheck<T extends CheckRow>(rows: T[], n = 5) {
 export async function fetchChecks(sb: SupabaseClient, uid: string, today = new Date().toISOString().slice(0, 10), n = 5) {
   const since = new Date(Date.parse(today) - 90 * 864e5).toISOString().slice(0, 10);
   // ponytail: newest 1000 rows of the 90 days; page it if a 90-day ledger ever passes that.
-  const { data, error } = await sb.from("transactions").select(CHECK_COLS).eq("user_id", uid).is("checked_at", null)
+  const { data, error } = await sb.from("transactions").select(CHECK_COLS).eq("user_id", uid).eq("tracked", true).is("checked_at", null)
     .eq("ignored", false).eq("pending", false).gte("date", since).order("date", { ascending: false }).order("id").limit(1000);
   if (error) return { rows: [], total: 0 };
   return toCheck((data ?? []) as unknown as CheckRow[], n);

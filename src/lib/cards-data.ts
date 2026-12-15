@@ -22,7 +22,7 @@ export function referralLinks(): Record<string, unknown> {
 async function yearOfTxns(supabase: SupabaseClient, userId: string, since: string) {
   const rows: Txn[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", since).order("id").range(from, from + 999);
+    const { data, error } = await supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", since).order("id").range(from, from + 999);
     if (error) throw error;
     rows.push(...((data ?? []) as unknown as Txn[]));
     if (!data || data.length < 1000) return rows;

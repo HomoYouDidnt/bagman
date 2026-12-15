@@ -29,7 +29,7 @@ export default async function Debt({ searchParams }: { searchParams: Promise<{ f
   const start = from || yearAgo, end = to || ymd(now);
   await supabase.rpc("match_loan_payments"); // new bank payments on hand-added loans (migration 0033); harmless if it fails
   const [{ data }, loans] = await Promise.all([
-    supabase.from("accounts").select("id, name, custom_name, type, subtype, balance:home_balance, apr, debt_payment, original_amount, manual, pay_match, pay_amount, pay_day, owed_as_of, cal_review").eq("user_id", uid).in("type", ["credit", "loan"]),
+    supabase.from("accounts").select("id, name, custom_name, type, subtype, balance:home_balance, apr, debt_payment, original_amount, manual, pay_match, pay_amount, pay_day, owed_as_of, cal_review").eq("user_id", uid).eq("included", true).in("type", ["credit", "loan"]),
     loanPayments(supabase, uid, start, end),
   ]);
   const accounts = (data ?? []) as Acct[];
@@ -45,7 +45,7 @@ export default async function Debt({ searchParams }: { searchParams: Promise<{ f
     );
 
   const raw = await allRows<{ date: string; amount: number; name: string; plaid_category: string | null; account_id: string; category: { key: string } | null }>((a, b) =>
-    supabase.from("transactions").select("date, amount, name, plaid_category, account_id, category:categories(key)").eq("user_id", uid).eq("ignored", false).gte("date", from && from < yearAgo ? from : yearAgo).in("account_id", accounts.map((x) => x.id)).order("id").range(a, b));
+    supabase.from("transactions").select("date, amount, name, plaid_category, account_id, category:categories(key)").eq("user_id", uid).eq("tracked", true).eq("ignored", false).gte("date", from && from < yearAgo ? from : yearAgo).in("account_id", accounts.map((x) => x.id)).order("id").range(a, b));
   const rows: DebtRow[] = raw.map((r) => ({ date: r.date, amount: Number(r.amount), name: r.name, plaid_category: r.plaid_category, account_id: r.account_id, key: r.category?.key ?? null }));
 
   const inRange = rows.filter((r) => r.date >= start && r.date <= end);
@@ -94,6 +94,7 @@ export default async function Debt({ searchParams }: { searchParams: Promise<{ f
   const TX = "id, date, amount, name, merchant_name, custom_name, ignored, category:categories(kind)";
   const [linkedRes, pickRes] = await Promise.all([
     handLoans.length ? supabase.from("loan_payments").select(`account_id, transaction:transactions(${TX})`).in("account_id", handLoans.map((d) => d.id)) : null,
+    // every account: bank payments you can pick to link to a hand-added loan
     words.length ? supabase.from("transactions").select(`${TX}, account:accounts!inner(manual), link:loan_payments(account_id)`).eq("user_id", uid).eq("account.manual", false)
       .eq("pending", false).gt("amount", 0).gte("date", ymd(monthStart(now, -3))).or(words.flatMap((w) => [`name.ilike.*${w}*`, `merchant_name.ilike.*${w}*`]).join(","))
       .order("date", { ascending: false }).limit(200) : null,

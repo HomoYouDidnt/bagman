@@ -109,3 +109,21 @@ test("off Windows without a pg_ctl path it uses embedded-postgres's stop, which 
   assert.equal(await stopDb(pg, { dir: "/x", platform: "linux" }), "stopped");
   assert.deepEqual(calls, ["stop"]);
 });
+
+// 0.4.8: an idle connection dropping (Postgres stopping under it) used to throw an unhandled 'error' and crash the process.
+test("a dropped idle database connection is logged, not a crash", { skip: process.platform !== "linux" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bagman-poolerr-"));
+  chmodSync(dir, 0o777);
+  const logs = [];
+  try {
+    const db = await startDb({ dir: join(dir, "db"), port: 54380, password: "pw-err", authenticatorPassword: "auth-pw", onLog: (m) => logs.push(m) });
+    const c = await db.pool.connect();
+    c.release();
+    assert.ok(db.pool.listenerCount("error") > 0, "the pool has an error listener");
+    db.pool.emit("error", new Error("terminating connection due to administrator command"), c);
+    assert.ok(logs.some((l) => /database connection closed/.test(l)));
+    await db.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -45,6 +45,8 @@ async function startDb({ dir, port, password, authenticatorPassword, onLog = () 
   }
   const url = `postgresql://postgres:${encodeURIComponent(password)}@127.0.0.1:${port}/postgres?sslmode=disable`; // local only: no TLS needed
   const pool = new Pool({ connectionString: url, max: 5 });
+  // An idle connection that drops (Postgres stopping, a restart) is reported on the pool; with no listener Node treats it as a crash.
+  pool.on("error", (e) => onLog(`database connection closed: ${e.message}`));
   await bootstrap(pool, authenticatorPassword);
   return { pg, pool, url, stop: async () => { await pool.end().catch(() => {}); await stopDb(pg, { dir, onLog, pgCtl: launch?.pgCtl, runAs: launch?.runAs }); } };
 }

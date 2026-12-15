@@ -55,6 +55,8 @@ export { displayName } from "@/lib/format";
 // A loan account's own rows (the payment arriving, its principal and interest split) are the loan's record, not money
 // in or out: the cash moved on the account that paid, where it's a loan payment (migration 0038, same rule in SQL).
 const kindOf = (t: Txn) => t.category?.kind ?? (t.amount > 0 ? "spend" : "income");
+// An account you switched off counts nowhere: every read also asks the database for tracked rows only (migration 0048,
+// guarded by tracked-reads.test.ts); this check is the same rule for rows already in hand.
 const counts = (t: Txn) => !t.ignored && t.account?.included !== false && t.account?.type !== "loan";
 export const isSpend = (t: Txn) => counts(t) && kindOf(t) === "spend" && t.amount > 0;
 export const isIncome = (t: Txn) => counts(t) && kindOf(t) === "income";
@@ -101,7 +103,7 @@ export async function allRows<T>(page: (from: number, to: number) => Page) {
 export async function transactionsSince(gte: string, lt?: string) {
   const { supabase, user } = await getUser();
   return expandSplits(await allRows<Txn>((from, to) => {
-    let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", user!.id).gte("date", gte);
+    let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", user!.id).eq("tracked", true).gte("date", gte);
     if (lt) q = q.lt("date", lt);
     return q.order("date", { ascending: false }).order("id").range(from, to);
   }));
@@ -126,6 +128,7 @@ export async function typicalMonthly(supabase: SupabaseClient, userId: string, t
   const [y, m] = today.split("-").map(Number);
   const [rows, { data }] = await Promise.all([
     moneyByMonth(supabase, new Date(Date.UTC(y, m - 4, 1)).toISOString().slice(0, 10)),
+    // every account: only the date your history starts
     supabase.from("transactions").select("date").eq("user_id", userId).order("date").limit(1),
   ]);
   return typicalMonth(rows, today, (data?.[0]?.date as string | undefined) ?? null);
@@ -136,7 +139,7 @@ export async function typicalMonthly(supabase: SupabaseClient, userId: string, t
 export async function loanPayments(supabase: SupabaseClient, userId: string, start: string, end = "9999-12-31") {
   const rows = await allRows<{ date: string; amount: number }>((a, b) =>
     supabase.from("transactions").select("date, amount, category:categories!inner(key), account:accounts!inner(type)")
-      .eq("user_id", userId).eq("ignored", false).gt("amount", 0).gte("date", start).lte("date", end)
+      .eq("user_id", userId).eq("tracked", true).eq("ignored", false).gt("amount", 0).gte("date", start).lte("date", end)
       .eq("category.key", "LOAN_PAYMENTS").neq("account.type", "loan").order("id").range(a, b));
   const by = new Map<string, number>();
   for (const r of rows) by.set(r.date.slice(0, 7), (by.get(r.date.slice(0, 7)) ?? 0) + Number(r.amount));
@@ -145,12 +148,12 @@ export async function loanPayments(supabase: SupabaseClient, userId: string, sta
 // Money going into savings and investment accounts per "YYYY-MM": what arrives on a savings account (net of what leaves it)
 // and contributions to investment accounts. Only accounts Bagman can see.
 export async function savedByMonth(supabase: SupabaseClient, userId: string, start: string, end = "9999-12-31") {
-  const { data: accts } = await supabase.from("accounts").select("id, type, subtype").eq("user_id", userId).or("type.eq.investment,subtype.eq.savings");
+  const { data: accts } = await supabase.from("accounts").select("id, type, subtype").eq("user_id", userId).eq("included", true).or("type.eq.investment,subtype.eq.savings");
   const by = new Map<string, number>();
   const savings = (accts ?? []).filter((a) => a.type !== "investment").map((a) => a.id), invest = (accts ?? []).filter((a) => a.type === "investment").map((a) => a.id);
   const add = (date: string, n: number) => by.set(date.slice(0, 7), (by.get(date.slice(0, 7)) ?? 0) + n);
   if (savings.length)
-    for (const t of await allRows<{ date: string; amount: number }>((a, b) => supabase.from("transactions").select("date, amount").eq("ignored", false).gte("date", start).lte("date", end).in("account_id", savings).order("id").range(a, b))) add(t.date, -Number(t.amount));
+    for (const t of await allRows<{ date: string; amount: number }>((a, b) => supabase.from("transactions").select("date, amount").eq("tracked", true).eq("ignored", false).gte("date", start).lte("date", end).in("account_id", savings).order("id").range(a, b))) add(t.date, -Number(t.amount));
   if (invest.length) {
     const { data } = await supabase.from("investment_transactions").select("date, amount, subtype").gte("date", start).lte("date", end).in("account_id", invest);
     for (const t of data ?? []) if (t.subtype === "contribution") add(t.date, Math.abs(Number(t.amount)));

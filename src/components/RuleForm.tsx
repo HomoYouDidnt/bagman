@@ -29,6 +29,7 @@ export async function pastMatches(d: Draft) {
   // ponytail: a rule with no name pages through every own row; fine for a personal ledger, an RPC if it gets slow.
   const rows: Match[] = [];
   for (let from = 0; ; from += 1000) {
+    // every account: a rule's preview shows every charge it would file
     let q = db.from("transactions").select("id, date, name, merchant_name, custom_name, logo_url, amount, currency, account_id, tags").eq("user_id", uid);
     if (s) q = q.or(`name.ilike.%${s}%,merchant_name.ilike.%${s}%`);
     if (d.account_id) q = q.eq("account_id", d.account_id);

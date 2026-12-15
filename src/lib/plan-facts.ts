@@ -57,7 +57,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     loadStreams(supabase, userId),
     supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, category:home_category(key)").eq("user_id", userId).eq("home_active", true),
     moneyByMonth(supabase, since),
-    allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", since).order("id").range(a, b)),
+    allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", since).order("id").range(a, b)),
     supabase.from("categories").select("id, label, key"),
     contributionRoom(supabase, profile, { tax: country.tax, today, locale: country.locale, mine: profile.contributed as Record<string, number> | undefined }).catch(() => []),
     country.cards ? cardMatches(supabase, userId, creditOf(profile)?.band) : Promise.resolve(null),
@@ -65,7 +65,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", userId),
     usTax
       ? Promise.all([
-          allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).gte("date", addDays(today, -365))
+          allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", addDays(today, -365))
             .or(`plaid_category.in.(${TAX_CATS.join(",")}),name.ilike.*irs*,name.ilike.*internal revenue*,name.ilike.*tax*`).order("id").range(a, b)),
           supabase.from("holdings").select("name, ticker, value, cost_basis, account:accounts!inner(type, subtype, owner_label)").eq("user_id", userId),
         ])
@@ -238,7 +238,7 @@ async function looksDone(supabase: SupabaseClient, userId: string, created: stri
   if (!open.length) return [];
   type Row = { name: string; merchant_name: string | null; plaid_category: string | null; amount: number };
   const page = (gte: string, lt?: string) => allRows<Row>((a, b) => {
-    const q = supabase.from("transactions").select("name, merchant_name, plaid_category, amount").eq("user_id", userId).gt("amount", 0).gte("date", gte);
+    const q = supabase.from("transactions").select("name, merchant_name, plaid_category, amount").eq("user_id", userId).eq("tracked", true).gt("amount", 0).gte("date", gte);
     return (lt ? q.lt("date", lt) : q).order("id").range(a, b);
   });
   // The month before the plan too, for "down from $X": in parallel, so no extra round trip.

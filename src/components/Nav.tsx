@@ -2,6 +2,7 @@
 
 import { CalendarDays, ChartPie, Ellipsis, HandCoins, House, Landmark, MessageCircle, Monitor, Moon, Sun } from "lucide-react";
 import Link from "next/link";
+import { LinkPending } from "@/components/LinkPending";
 import type { ComponentType } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
@@ -54,6 +55,7 @@ export function Nav() {
           >
             <Icon size={18} strokeWidth={active ? 2 : 1.6} />
             {label}
+            <LinkPending />
           </Link>
         );
       })}
@@ -83,6 +85,7 @@ export function SectionTabs({ cards = true, simple = false }: { cards?: boolean;
       {tabs.map((t) => (
         <Link key={t.href} href={t.href} prefetch aria-current={under(path, t.href) ? "page" : undefined} className={`pill-tab whitespace-nowrap ${under(path, t.href) ? "pill-tab-active" : ""}`}>
           {t.label}
+          <LinkPending />
         </Link>
       ))}
     </nav>
@@ -98,6 +101,7 @@ function PhoneBar({ section }: { section?: string }) {
         <Link key={href} href={href} prefetch aria-current={href === section ? "page" : undefined} className={`${cell} ${href === section ? "text-ink font-medium" : "text-muted"}`}>
           <Icon size={21} strokeWidth={href === section ? 2 : 1.6} />
           {label}
+          <LinkPending />
         </Link>
       ))}
       <button onClick={assistant.toggle} className={`${cell} text-brand ${assistant.open ? "font-medium" : ""}`}>

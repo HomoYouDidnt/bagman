@@ -22,7 +22,7 @@ export type PayFoundProps = { pay: PayGuess; filedAs: string; incomeId: string; 
 export async function payFound(supabase: SupabaseClient, uid: string, today: string, notPay: string[]): Promise<PayFoundProps | null> {
   const since = ymd(new Date(Date.parse(today) - 90 * 864e5));
   const { data } = await supabase.from("transactions").select("date, amount, name, merchant_name, custom_name, category:categories(id, key, label, kind), account:accounts!inner(type)")
-    .eq("user_id", uid).eq("ignored", false).neq("account.type", "loan").lt("amount", -200).gte("date", since).limit(500); // a loan's own credits aren't pay
+    .eq("user_id", uid).eq("tracked", true).eq("ignored", false).neq("account.type", "loan").lt("amount", -200).gte("date", since).limit(500); // a loan's own credits aren't pay
   type R = { date: string; amount: number; name: string; merchant_name: string | null; custom_name: string | null; category: { key: string; label: string; kind: string } | null };
   const rows = (data ?? []) as unknown as R[];
   const name = (r: R) => r.merchant_name ?? r.name;
@@ -45,7 +45,7 @@ export async function setupFacts(supabase: SupabaseClient, uid: string, today: s
     db.from("plaid_items").select("access_token").eq("user_id", uid),
     supabase.from("accounts").select("id", { count: "exact", head: true }).eq("user_id", uid).is("item_id", null),
     supabase.from("recurring").select("id", { count: "exact", head: true }).eq("user_id", uid).eq("home_active", true).eq("is_income", true),
-    supabase.from("transactions").select("id, category:categories!inner(kind)", { count: "exact", head: true }).eq("user_id", uid).eq("category.kind", "income").gte("date", since),
+    supabase.from("transactions").select("id, category:categories!inner(kind)", { count: "exact", head: true }).eq("user_id", uid).eq("tracked", true).eq("category.kind", "income").gte("date", since),
     payFound(supabase, uid, today, notPay),
     billsToCheck(supabase, uid, today),
   ]);

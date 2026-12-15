@@ -20,6 +20,7 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
     supabase.from("receipts").select(`id, source, merchant, amount, charged, receipt_date, order_ref, files, matched, tax, note, hidden, created_at, transaction:transactions(${CHARGE})`)
       .eq("hidden", false).order("receipt_date", { ascending: false, nullsFirst: true }).order("created_at", { ascending: false }).limit(1000),
     readerOn() ? finderState(user!.id) : Promise.resolve(null),
+    // every account: a receipt can match any charge you can see
     UUID.test(sp.txn ?? "") ? supabase.from("transactions").select(CHARGE).eq("id", sp.txn!).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   if (error) throw new Error(error.message);
@@ -32,6 +33,7 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
   if (open.length) {
     const days = open.map((r) => r.receipt_date!).sort();
     const lo = ymd(new Date(Date.parse(days[0]) - 7 * 864e5)), hi = ymd(new Date(Date.parse(days[days.length - 1]) + 10 * 864e5));
+    // every account: a receipt can match any charge you can see
     const { data: c } = await supabase.from("transactions").select(CHARGE).gt("amount", 0).gte("date", lo).lte("date", hi).order("date").limit(3000);
     nearby = ((c ?? []) as unknown as ChargeRow[]).map((x) => ({ ...x, amount: Number(x.amount) }));
   }

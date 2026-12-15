@@ -30,6 +30,7 @@ export async function POST(request: Request) {
   const txn = String(form.get("txn") ?? "") || null;
   if (txn && !UUID.test(txn)) return NextResponse.json({ error: "Which charge?" }, { status: 400 });
   if (txn) {
+    // every account: only checks the charge is yours
     const { data: own } = await supabase.from("transactions").select("id").eq("id", txn).maybeSingle();
     if (!own) return NextResponse.json({ error: "That charge isn't yours." }, { status: 400 });
   }

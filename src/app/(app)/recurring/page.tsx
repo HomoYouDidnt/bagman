@@ -38,7 +38,7 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const today = ymd(now);
   // Own streams and charges only; a partner's shared recurring charges are not yours to pay or cancel.
   const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active:home_active, ended_on, category:home_category(key, label, color, icon)";
-  const q = (cols: string) => supabase.from("recurring").select(cols).eq("user_id", uid).neq("status", "TOMBSTONED").order("home_next", { ascending: true, nullsFirst: false });
+  const q = (cols: string) => supabase.from("recurring").select(cols).eq("user_id", uid).eq("home_tracked", true).neq("status", "TOMBSTONED").order("home_next", { ascending: true, nullsFirst: false });
   const { data, error } = await q(SEL);
   if (error) throw new Error(error.message);
   // Your amount, schedule and next date already win over the bank's (home_*); a cancel covers every copy with that name.
@@ -57,9 +57,10 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
     loadBills(),
     streams.length
       ? allRows<{ merchant_name: string | null; logo_url: string }>((f, t) =>
+          // every account: logos only
           supabase.from("transactions").select("merchant_name, logo_url").eq("user_id", uid).in("merchant_name", [...new Set(streams.map((s) => s.merchant_name))]).not("logo_url", "is", null).order("id").range(f, t))
       : [],
-    allRows<Charge>((f, t) => supabase.from("transactions").select("merchant_name, name, amount, date, plaid_category").eq("user_id", uid).gt("amount", 0).gte("date", since).order("id").range(f, t)),
+    allRows<Charge>((f, t) => supabase.from("transactions").select("merchant_name, name, amount, date, plaid_category").eq("user_id", uid).eq("tracked", true).gt("amount", 0).gte("date", since).order("id").range(f, t)),
   ]);
   const logos = new Map(logoRows.map((r) => [r.merchant_name, r.logo_url]));
   // What each stream is, decided once (lib/subscriptions streamKind), and whether it has stopped.

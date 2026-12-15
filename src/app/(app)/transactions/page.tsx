@@ -9,6 +9,7 @@ import { pairTransfers } from "@/lib/transfers";
 import { countryOf } from "@/lib/countries";
 import { accountName, allRows, allTags, categories, getUser, today, TXN_SELECT_LIST, withAccountNames, type Txn } from "@/lib/data";
 import { LearnedRules } from "@/components/LearnedRules";
+import { LinkPending } from "@/components/LinkPending";
 import { learnRules, RULE_COLS, type Rule } from "@/lib/rules";
 import { money, plural, ymd } from "@/lib/format";
 import { fetchChecks } from "@/lib/unsure";
@@ -42,6 +43,7 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
   const { supabase, user } = await getUser();
   const country = countryOf(user?.user_metadata?.profile?.country);
 
+  // every account: the list shows every row, a switched-off account's too; its totals (txn_totals) leave them out
   let query = supabase.from("transactions").select(TXN_SELECT_LIST, { count: "exact" }).order("date", { ascending: false }).order("id").limit(limit);
   if (q) query = query.or(`name.ilike.%${q}%,merchant_name.ilike.%${q}%,custom_name.ilike.%${q}%`);
   // A charge split across categories (migration 0042) shows under each category one of its parts is in.
@@ -131,7 +133,7 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
         )}
         {!!count && count > txns.length && limit < MAX && (
           <div className="p-4 border-t border-line text-center">
-            <Link href={`/transactions?${more}`} scroll={false} className="btn">Show {Math.min(PAGE, count - txns.length)} more</Link>
+            <Link href={`/transactions?${more}`} scroll={false} className="btn">Show {Math.min(PAGE, count - txns.length)} more<LinkPending /></Link>
           </div>
         )}
       </div>
@@ -142,6 +144,7 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
 type Db = Awaited<ReturnType<typeof getUser>>["supabase"];
 async function learnedOffers(supabase: Db, userId: string, since: string, cats: { id: string; label: string }[]) {
   const [rows, { data: rules }] = await Promise.all([
+    // every account: rules learned from how you file charges, on any account
     allRows<{ id: string; name: string; merchant_name: string | null; amount: number; category_id: string | null; checked_at: string | null }>((a, b) =>
       supabase.from("transactions").select("id, name, merchant_name, amount, category_id, checked_at").eq("user_id", userId).gte("date", since).order("id").range(a, b)),
     supabase.from("rules").select(RULE_COLS),

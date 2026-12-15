@@ -1007,3 +1007,103 @@ test("0.4.7 a loan's own payment rows (PRINCIPAL, INTEREST as money in) are neve
     await q("delete from public.accounts where id = $1", [loan]);
   }
 });
+
+// Bagman's own browser engine (Electron's Chromium, headless), pressing the pager like a person. Null where Electron
+// can't start here (no binary): the server-side checks above still run.
+const pressShowMore = (url, filter) => new Promise((resolve) => {
+  const { execFile } = require("node:child_process");
+  let bin;
+  try { bin = require("electron"); } catch { return resolve(null); }
+  // A real window on a virtual screen (xvfb), so the page has a size to scroll and a point to press.
+  if (!existsSync("/usr/bin/xvfb-run")) return resolve(null);
+  execFile("/usr/bin/xvfb-run", ["-a", "-s", "-screen 0 1280x800x24", bin, "--no-sandbox", "--disable-gpu", "--disable-component-update", join(__dirname, "fixtures", "browser-pager.cjs")],
+    { env: { ...process.env, BAGMAN_URL: url, BAGMAN_FILTER: filter ?? "", BAGMAN_COOKIES: jar, ELECTRON_RUN_AS_NODE: "" }, timeout: 90000 },
+    (err, stdout) => { const m = /RESULT (.*)/.exec(stdout ?? ""); resolve(m ? JSON.parse(m[1]) : { error: `no result: ${err?.message ?? ""} ${stdout}` }); });
+});
+
+test("0.4.8 Transactions pages past 50: Show 50 more brings the next rows, on the server and on screen, and a filter still moves", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const [{ id: checking }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const fun = (await q("select id from public.categories where user_id is null and key = 'ENTERTAINMENT'")).rows[0].id;
+  const day0 = Date.parse(`${appToday()}T00:00:00Z`);
+  const ids = [];
+  for (let i = 0; i < 75; i++) {
+    const day = new Date(day0 - (10 + (i % 20)) * 864e5).toISOString().slice(0, 10);
+    ids.push((await q("insert into public.transactions (user_id, account_id, date, amount, name, category_id, manual, pending, ignored) values ($1, $2, $3, $4, $5, $6, true, false, false) returning id",
+      [userId, checking, day, 3 + i / 100, `PAGERROW ${String(i).padStart(2, "0")}`, fun])).rows[0].id);
+  }
+  // Filed under a category and added by hand, so none is a Home/Transactions check: every PAGERROW on the page is a list row.
+  const rows = (body) => new Set(body.match(/PAGERROW \d\d/g) ?? []).size;
+  try {
+    const first = await (await fetch(`${svc.siteUrl}/transactions?q=PAGERROW`, { headers: { cookie: jar } })).text();
+    assert.equal(rows(first), 50, "the first page shows 50");
+    const href = first.match(/href="(\/transactions\?[^"]*limit=100[^"]*)"/)?.[1]?.replaceAll("&amp;", "&");
+    assert.ok(href, "a Show more link asks for 100");
+    assert.match(first, /Show (<!-- -->)?25(<!-- -->)? more/);
+    const full = await (await fetch(`${svc.siteUrl}${href}`, { headers: { cookie: jar } })).text();
+    assert.equal(rows(full), 75, "a full load of the link shows all 75");
+    const rsc = await (await fetch(`${svc.siteUrl}${href}`, { headers: { cookie: jar, rsc: "1", "next-url": "/transactions" } })).text();
+    assert.equal(rows(rsc), 75, "the in-app load of the link brings all 75");
+    // And on screen, in Bagman's own engine: press the button and the next rows are there, in view.
+    // On screen, in Bagman's own engine, arriving from Home inside the app as a person does (the nav's prefetched
+    // Transactions page is what 0.4.7 and earlier aliased the press onto, and the press went nowhere).
+    const b = await pressShowMore(`${svc.siteUrl}/transactions?q=PAGERROW`, "/transactions?q=PAGERROW+1");
+    if (b) {
+      const all = JSON.stringify(b);
+      assert.equal(b.error, undefined, all);
+      assert.equal(b.arrived, true, `the list opened from Home: ${all}`);
+      assert.equal(b.before, 50, all);
+      assert.equal(b.after, 75, `after pressing, all 75 show: ${all}`);
+      assert.equal(b.url, "/transactions?q=PAGERROW&limit=100", `the address keeps the page: ${all}`);
+      assert.equal(b.newRowOnScreen, true, `the first new row is on screen, not a jump to the top: ${all}`);
+      // A filter on the same page moves the same way (router.replace in Filters.tsx): PAGERROW 10 to 19.
+      assert.equal(b.filterUrl, "/transactions?q=PAGERROW+1", `the filter changed the address: ${all}`);
+      assert.equal(b.filtered, 10, `the filter shows its 10 rows: ${all}`);
+    }
+  } finally {
+    await q("delete from public.transactions where id = any($1)", [ids]);
+  }
+});
+
+test("0.4.8 an account switched off (Include in totals off) stays out of every total and list, but its rows still show on Transactions", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const month = monthOf(today);
+  const due = lastDayOf(month); // still to come this month
+  const baseline = await leftNow();
+  // Synthetic: someone else's checking linked in the same Bagman, switched off. A $14.99 charge and the monthly stream
+  // it belongs to, the way a family member's subscription shows up.
+  const { rows: [acct] } = await q("insert into public.accounts (user_id, name, type, manual, current_balance, included) values ($1, 'Sample other checking', 'depository', true, 500, false) returning id", [userId]);
+  const { rows: [txn] } = await q("insert into public.transactions (user_id, account_id, date, amount, name, merchant_name, manual, pending, ignored) values ($1, $2, $3, 14.99, 'SAMPLE STREAMING', 'Sample Streaming', true, false, false) returning id", [userId, acct.id, today]);
+  const { rows: [rec] } = await q(`insert into public.recurring (user_id, account_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, $2, 'e2e-off-stream', 'Sample Streaming', 'MONTHLY', 14.99, $3, $4, false, 'MATURE', true, 'yes') returning id`, [userId, acct.id, today, due]);
+  const seen = async () => {
+    const [t] = await (await rest(`/transactions?id=eq.${txn.id}&select=tracked`, { bearer: token })).json();
+    const [r] = await (await rest(`/recurring?id=eq.${rec.id}&select=home_tracked,home_active`, { bearer: token })).json();
+    const [tot] = await (await rest("/rpc/txn_totals", { method: "POST", bearer: token, body: JSON.stringify({ q: "Sample Streaming", cat: null, acct: null, tag: null, start_date: null, end_date: null }) })).json();
+    const rp = await page("/recurring");
+    return {
+      tracked: t.tracked, streamTracked: r.home_tracked, streamActive: r.home_active, out: Number(tot.money_out),
+      calendar: /Sample Streaming/.test(dayByDay(await page("/calendar"))),
+      recurring: /font-medium">Sample Streaming</.test(rp.includes(">Cancelled<") ? rp.slice(0, rp.indexOf(">Cancelled<")) : rp),
+      home: /Sample Streaming/i.test(await page("/")),
+      listed: /Sample Streaming/i.test(await page("/transactions?q=Sample+Streaming")),
+      left: await leftNow(),
+    };
+  };
+  try {
+    const off = await seen();
+    assert.deepEqual({ ...off, left: undefined }, { tracked: false, streamTracked: false, streamActive: false, out: 0, calendar: false, recurring: false, home: false, listed: true, left: undefined },
+      "switched off: out of PostgREST's shared filter, the totals, the calendar, Recurring and Home; still listed on Transactions");
+    assert.deepEqual(off.left, baseline, "left this month (and the forecast, the tray, the check-ins) doesn't move");
+    // Counter-example: switch it back on and the same rows count everywhere again.
+    await q("update public.accounts set included = true where id = $1", [acct.id]);
+    const on = await seen();
+    assert.deepEqual({ ...on, left: undefined }, { tracked: true, streamTracked: true, streamActive: true, out: 14.99, calendar: true, recurring: true, home: true, listed: true, left: undefined }, JSON.stringify(on));
+    assert.notDeepEqual(on.left, baseline, "switched on, left this month counts it");
+  } finally {
+    await q("delete from public.recurring where id = $1", [rec.id]);
+    await q("delete from public.transactions where id = $1", [txn.id]);
+    await q("delete from public.accounts where id = $1", [acct.id]);
+  }
+});

@@ -111,6 +111,7 @@ export async function matchReceipts(userId: string, admin: SupabaseClient = db()
   const dates = open.map((r) => r.receipt_date as string).sort();
   const lo = new Date(Date.parse(dates[0]) - 3 * 864e5).toISOString().slice(0, 10);
   const hi = new Date(Date.parse(dates[dates.length - 1]) + 7 * 864e5).toISOString().slice(0, 10);
+  // every account: a receipt can match any charge you can see
   const { data: rows } = await admin.from("transactions").select("id, date, amount, name, merchant_name, custom_name").eq("user_id", userId).gt("amount", 0).gte("date", lo).lte("date", hi).limit(5000);
   const charges = ((rows ?? []) as Charge[]).map((c) => ({ ...c, amount: Number(c.amount) }));
   const { data: linked } = await admin.from("receipts").select("transaction_id").eq("user_id", userId).not("transaction_id", "is", null);
