@@ -11,6 +11,7 @@ const DEFAULTS = {
   syncHours: 4,
   startAtLogin: false,
   notified: {}, // reminder key -> day shown, so each bill warns once
+  bigAlerts: [], // big purchases shown (lib/tick.cjs newBigAlerts), kept 10 days
   lastTick: null,
   lastBackup: null,
   allowHosts: [], // outside hosts allowed besides Plaid and OpenRouter (see lib/outbound.cjs)

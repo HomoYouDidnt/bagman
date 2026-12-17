@@ -1,6 +1,6 @@
 // Run: node src/lib/bills-calendar.test.ts
 import assert from "node:assert/strict";
-import { billsCalendar, calLoan, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
+import { billsCalendar, calLoan, nextDueOn, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
 import { cashForecast, everydayPace } from "./cash-forecast.ts";
 import { leftThisMonth } from "./left-this-month.ts";
 
@@ -307,3 +307,19 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   assert.equal(calLoan(row, [{ ...plan, status: "paid_off" }]).next, null);
 }
 console.log("bills-calendar ok");
+
+// A new debt's first payment (0.4.9): the next due day on or after today; the 31st falls on a short month's last day.
+assert.equal(nextDueOn(15, "2026-12-17"), "2027-01-15");
+assert.equal(nextDueOn(17, "2026-12-17"), "2026-12-17");
+assert.equal(nextDueOn(20, "2026-12-17"), "2026-12-20");
+assert.equal(nextDueOn(31, "2027-01-31"), "2027-01-31");
+assert.equal(nextDueOn(31, "2027-02-10"), "2027-02-28");
+assert.equal(nextDueOn(30, "2027-02-28"), "2027-02-28");
+assert.equal(nextDueOn(5, "2027-12-20"), "2028-01-05");
+// Added on the 17th with day 15: nothing on the 15th this month, six payments from January.
+{
+  const l: CalLoan = { id: "d1", name: "Sample friend", payment: 50, pay_day: 15, pay_match: "Sample friend", owed: 300, next: nextDueOn(15, "2026-12-17"), started: false };
+  const months = Array.from({ length: 9 }, (_, i) => shiftMonth("2026-12", i));
+  const shown = months.filter((m) => billsCalendar([], [l], m, "2026-12-17").events.some((e) => e.name.includes("Sample friend")));
+  assert.deepEqual(shown, ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]);
+}

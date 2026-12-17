@@ -1,7 +1,8 @@
 "use client";
 
-import { Wrench, Bot, Check, CircleAlert, X, Database, Landmark, Link2, Palette, RefreshCw, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
+import { Wrench, Bell, Bot, Check, CircleAlert, X, Database, Landmark, Link2, Palette, RefreshCw, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { BigAlertCard } from "@/components/BigAlertCard";
 import { ClearMyData, ClearTestData, RemoveTest } from "@/components/ClearTestData";
 import { GmailReader } from "@/components/GmailReader";
 import { UpdatesCard } from "@/components/DesktopUpdates";
@@ -24,7 +25,7 @@ import { createClient, updateMeta } from "@/utils/supabase/client";
 import { Body, ExtLink } from "../../setup/SetupChecklist";
 import { Segmented } from "../../setup/SetupActions";
 
-type Group = "profile" | "banks" | "database" | "ai" | "referrals" | "appearance" | "advanced" | "improve";
+type Group = "profile" | "banks" | "database" | "alerts" | "ai" | "referrals" | "appearance" | "advanced" | "improve";
 type Mode = "sandbox" | "production";
 type Profile = Record<string, unknown> & { country?: string; currency?: string };
 
@@ -32,6 +33,7 @@ const NAV: { id: Group; label: string; icon: LucideIcon; what: string }[] = [
   { id: "profile", label: "Profile", icon: User, what: "Your account, country and money profile." },
   { id: "banks", label: "Banks", icon: Landmark, what: "Where Bagman reads your accounts and transactions from." },
   { id: "database", label: "Database", icon: Database, what: "Bagman's own database, on this computer. Clear your data here." },
+  { id: "alerts", label: "Alerts", icon: Bell, what: "Your big-purchase red flag: the amount, and what never counts." },
   { id: "ai", label: "AI assistant", icon: Bot, what: "What answers when you ask Bagman about your money." },
   { id: "referrals", label: "Referral links", icon: Link2, what: "Your own links for the Cards page." },
   { id: "appearance", label: "Appearance", icon: Palette, what: "How Bagman looks on this device." },
@@ -143,6 +145,7 @@ export function Settings({ signedIn, local, folder, repo, email, profile, mode, 
             <Link href="/welcome?step=start" className="btn inline-block">Open the setup guide</Link>
           </Card>
         )}
+        {group === "alerts" && <BigAlertCard />}
         {group === "improve" && <UpdatesCard />}
         {group === "improve" && <ImproveCard folder={folder} repo={repo} />}
         {group === "database" && (

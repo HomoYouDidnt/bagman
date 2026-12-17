@@ -3,6 +3,7 @@ import { AskButton } from "@/components/Assistant";
 import { BudgetEditor, type BudgetCat } from "@/components/BudgetEditor";
 import { EmptyBank } from "@/components/EmptyBank";
 import { TaperCard } from "@/components/TaperCard";
+import { BigAlertCard } from "@/components/BigAlertCard";
 import { budgetContext, median, monthList, suggest, type MonthSpend } from "@/lib/budget";
 import { categories, getUser, moneyByMonth, sumOf, today, typicalMonthly } from "@/lib/data";
 import { monthStart, ymd } from "@/lib/format";
@@ -29,11 +30,12 @@ export default async function Budgets({ searchParams }: { searchParams: Promise<
     loadTaper(supabase, user!.id, taperSetting, ymd(now)),
     supabase.from("categories").select("id, key, kind, label, essential").eq("kind", "spend").order("label"),
   ]);
-  const taper = (
+  const taper = (<>
     <TaperCard view={taperView} setting={taperSetting} today={ymd(now)}
       cats={((taperCats.data ?? []) as { id: string; key: string; kind: string; label: string; essential: boolean | null }[])
         .map((c) => ({ id: c.id, label: c.label, essential: categoryEssential(c, taperSetting?.essential ?? {}) }))} />
-  );
+    <BigAlertCard />
+  </>);
 
   const threeMonthsAgo = ymd(monthStart(now, -3)).slice(0, 7);
   const past = txns.filter((r) => !r.month.startsWith(thisMonth) && r.month.slice(0, 7) >= threeMonthsAgo);

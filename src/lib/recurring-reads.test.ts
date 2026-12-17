@@ -47,6 +47,9 @@ for (const p of files) {
       // Raw "active" is fine next to ended_on: that reader ends it on the day itself (the calendar, for past months).
       if (alias === "active" && col === "active" && /(^|,)\s*ended_on\s*(,|$)/.test(list)) continue;
       if (alias in MUST && col !== MUST[alias]) bad.push(`${rel}: "${c}" reads the bank's ${alias}; use ${alias}:${MUST[alias]}`);
+      // home_category is a computed relationship (setof categories): read bare, PostgREST drops every charge with no
+      // category (0.4.6's taper lost them all, so repeat bills counted as spending and the 0.4.9 alert fired on rent).
+      if (col === "home_category" && !/\(/.test(src2 ?? "")) bad.push(`${rel}: "${c}" reads home_category without (...): charges with no category vanish; use category:home_category(id)`);
       if (col === "categories" && alias.startsWith("category")) bad.push(`${rel}: "${c}" reads the bank's category; use category:home_category(...)`);
     }
   }

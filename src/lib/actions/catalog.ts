@@ -143,6 +143,8 @@ export const ACTIONS: ActionDef[] = [
     args: z.object({}).strict(), describe: () => "Offer budget changes." }),
   def({ id: "taper.set", title: "Set the spending taper", tier: "tap", ai: "open", page: "/budgets", ui: ["TaperCard.tsx meta"],
     args: z.object({}).strict(), describe: () => "Open Budgets to set the spending taper's speed, floor and essential categories." }),
+  def({ id: "bigalert.set", title: "Set the big-purchase alert", tier: "tap", ai: "open", page: "/settings#alerts", ui: ["BigAlertCard.tsx meta"],
+    args: z.object({}).strict(), describe: () => "Open Settings, Alerts, to set your big-purchase red flag and what never counts." }),
   def({ id: "plan.move", title: "Mark a plan step done or skipped", tier: "tap", ai: "open", page: "/plan", ui: ["MoneyPlan.tsx plan_moves", "POST /api/plan"],
     args: z.object({}).strict(), describe: () => "Open your plan." }),
   def({ id: "profile.save", title: "Save to your money profile", tier: "tap", ai: "block", block: "save", page: "/settings",

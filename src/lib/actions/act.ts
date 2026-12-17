@@ -5,6 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ACTION, check } from "@/lib/actions/catalog";
 import { loadCalendar } from "@/lib/bills-calendar-load";
+import { nextDueOn } from "@/lib/bills-calendar";
 
 const TABLES = ["recurring", "cal_changes", "planned", "accounts", "transactions", "rules"] as const;
 type Table = (typeof TABLES)[number];
@@ -205,7 +206,8 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     const undo: Step[] = [{ op: "delete", table: "accounts", id: made.id }];
     try {
       await ok(c.db.from("accounts").update({ pay_match: (a.match ?? a.name).slice(0, 40), pay_amount: a.payment, pay_day: a.day, debt_payment: a.payment, original_amount: a.owed, cal_review: "yes",
-        ...(a.first ? { pay_next: a.first } : {}) }).eq("id", made.id));
+        // A new debt's first payment is the next due day from today, so a day already past this month never shows as paid.
+        pay_next: a.first ?? nextDueOn(a.day, c.today) }).eq("id", made.id));
       // "Still owed" as of today: only payments from here on count toward it.
       await ok(c.db.rpc("set_manual_owed", { account: made.id, owed: a.owed }));
       await c.db.rpc("match_loan_payments");

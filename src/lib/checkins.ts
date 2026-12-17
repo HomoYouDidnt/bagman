@@ -2,6 +2,7 @@
 // No "@/" imports so `node src/lib/checkins.test.ts` runs it without Next.
 import type { Left } from "./left-this-month.ts";
 import { AFTER } from "./freq.ts";
+import { wellOverUsual } from "./big-alert.ts";
 
 // "Left this month" as check-ins saved it before Dec 9, 2026: income-based, at the usual pace.
 type OldLeft = { income: number; due: number; spent: number; rest: number; left: number };
@@ -69,8 +70,8 @@ export function checkinFacts(o: {
     const byMerchant = before.filter((p) => p.merchant === t.merchant).map((p) => p.amount);
     const byCategory = t.category ? before.filter((p) => p.category === t.category).map((p) => p.amount) : [];
     if (byMerchant.length >= 3) {
-      const usual = median(byMerchant);
-      if (t.amount >= 2 * usual && t.amount - usual >= 25) unusual.push({ date: t.date, merchant: t.merchant, amount: t.amount, usual: r2(usual), vs: "merchant" });
+      const usual = wellOverUsual(t.amount, byMerchant); // the same rule as the big-purchase alert
+      if (usual != null) unusual.push({ date: t.date, merchant: t.merchant, amount: t.amount, usual, vs: "merchant" });
     } else if (byCategory.length >= 5) {
       const usual = median(byCategory);
       if (t.amount >= 3 * usual && t.amount >= 100) unusual.push({ date: t.date, merchant: t.merchant, amount: t.amount, usual: r2(usual), vs: "category" });

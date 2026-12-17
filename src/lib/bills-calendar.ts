@@ -115,6 +115,15 @@ function everyDate(s: CalStream, month: string): string[] {
 // The last payment is what's left, not a full one ($250 owed at $100 a month: 100, 100, then 50).
 // A plan with the lender's own schedule (Affirm's emails: pay in 4 every two weeks, a last payment a few cents off)
 // is put on the calendar as that schedule says, from the next payment still owed, up to what's owed now.
+/** The first payment on `day` of the month that falls on or after `today` (the 31st is a short month's last day). A
+ * new debt starts there: a day already past this month was never paid toward it. */
+export function nextDueOn(day: number, today: string): string {
+  const [y, m] = today.split("-").map(Number);
+  const here = onDay(y, m, day);
+  if (here >= today) return here;
+  const [ny, nm] = shiftMonth(today.slice(0, 7), 1).split("-").map(Number);
+  return onDay(ny, nm, day);
+}
 type LoanDate = { date: string; last: boolean; amount: number; made?: boolean; late?: boolean };
 function loanDates(l: CalLoan, month: string, today: string): LoanDate[] {
   if (l.owed < 1) return [];

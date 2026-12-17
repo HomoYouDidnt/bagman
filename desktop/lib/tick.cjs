@@ -78,4 +78,40 @@ function linkAlertText(items) {
   return { title: `${items.length} bank connections need you`, body: items.slice(0, 3).map((l) => l.name).join(", ") + (items.length > 3 ? ` and ${items.length - 3} more` : "") + ". Open Accounts to fix them." };
 }
 
-module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText };
+// Big purchases (your red flag) not shown yet. told: what was shown, as { id, account, store, amount, date, pending, used, day },
+// kept 10 days (a charge stays in the server's list for 5).
+function newBigAlerts(result, told, today) {
+  const hits = Array.isArray(result?.big?.hits) ? result.big.hits : [];
+  const keepFrom = new Date(Date.parse(`${today}T00:00:00Z`) - 10 * 864e5).toISOString().slice(0, 10);
+  const kept = (Array.isArray(told) ? told : []).filter((t) => t && t.day >= keepFrom);
+  const fresh = [];
+  const dayAfter = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+  const near = (a, b) => Math.abs(a - b) <= Math.max(1, a * 0.1);
+  for (const h of hits) {
+    const amount = Number(h.amount);
+    // Shown before: the same row. A pending row that posts comes back with a new id, often a new name and a slightly
+    // different amount (a tip), so it counts as shown if a pending one on that account was shown at about that amount;
+    // that pending entry is then used up, so a second real purchase there still gets its own alert.
+    if (kept.some((t) => t.id === h.key)) continue;
+    // A posting is never dated before its pending row (a day's slack for time zones); the same store wins a tie.
+    const could = h.pending ? [] : kept.filter((t) => t.pending && !t.used && t.account === h.account && near(t.amount, amount)
+      && (!t.date || !h.date || t.date <= dayAfter(h.date)));
+    const was = could.find((t) => t.store === h.store) ?? could[0];
+    if (was) { was.used = true; kept.push({ id: h.key, account: h.account, store: h.store, amount, date: h.date, day: today }); continue; }
+    kept.push({ id: h.key, account: h.account, store: h.store, amount, date: h.date, pending: !!h.pending, day: today });
+    fresh.push(h);
+  }
+  return { fresh, told: kept };
+}
+
+// One notification for one charge (its own words and the budget line), or one for several.
+function bigAlertText(items, budget) {
+  if (!items.length) return null;
+  const tail = budget ? ` ${budget}` : "";
+  if (items.length === 1) return { title: items[0].title, body: `${items[0].body}${tail}`, path: items[0].path };
+  const total = items.reduce((s, h) => s + Number(h.amount || 0), 0);
+  const names = items.slice(0, 3).map((h) => h.title).join("; ") + (items.length > 3 ? `; and ${items.length - 3} more` : "");
+  return { title: `${items.length} big purchases, ${money(total)} in all`, body: `${names}.${tail}`, path: "/transactions" };
+}
+
+module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText };

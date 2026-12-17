@@ -1107,3 +1107,54 @@ test("0.4.8 an account switched off (Include in totals off) stays out of every t
     await q("delete from public.accounts where id = $1", [acct.id]);
   }
 });
+
+test("0.4.9 big-purchase alert: your amount fires from the tick with the budget line; bills, card payments and switched-off accounts don't", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const today = appToday();
+  const cat = async (key) => (await q("select id from public.categories where user_id is null and key = $1", [key])).rows[0].id;
+  const [shop, rent, pay] = [await cat("GENERAL_MERCHANDISE"), await cat("RENT_AND_UTILITIES"), await cat("LOAN_PAYMENTS")];
+  const [{ id: checking }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const meta = (bigAlert) => fetch(`${GW}/auth/v1/admin/users/${userId}`, { method: "PUT", headers: { apikey: svc.serviceKey, authorization: `Bearer ${svc.serviceKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ user_metadata: { profile: { country: "US", currency: "USD", onboarding: "done" }, bigAlert } }) });
+  const tick = async () => (await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json());
+  const { rows: [off] } = await q("insert into public.accounts (user_id, name, type, manual, current_balance, included) values ($1, 'Sample other checking', 'depository', true, 500, false) returning id", [userId]);
+  // Synthetic rows: one purchase over the flag (pending), the monthly rent with its stream, a card payment, a charge on
+  // a switched-off account, and a purchase under the flag.
+  const ids = (await q(`insert into public.transactions (user_id, account_id, date, amount, name, merchant_name, category_id, manual, pending, ignored) values
+      ($1, $2, $3, 263.40, 'SAMPLE OUTFITTERS', 'Sample Outfitters', $4, true, true, false),
+      ($1, $2, $3, 1200, 'SAMPLE COURT APARTMENTS', 'Sample Court Apartments', $5, true, false, false),
+      ($1, $2, $3, 640, 'SAMPLE CARD PAYMENT', null, $6, true, false, false),
+      ($1, $7, $3, 380, 'SAMPLE ELECTRONICS', 'Sample Electronics', $4, true, false, false),
+      ($1, $2, $3, 120, 'SAMPLE BOOKS', 'Sample Books', $4, true, false, false) returning id`, [userId, checking, today, shop, rent, pay, off.id])).rows.map((r) => r.id);
+  const { rows: [rec] } = await q(`insert into public.recurring (user_id, account_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, next_date, is_income, status, active, cal_review)
+    values ($1, $2, 'e2e-big-rent', 'Sample Court Apartments', 'MONTHLY', 1200, $3, $3, false, 'MATURE', true, 'yes') returning id`, [userId, checking, today]);
+  try {
+    assert.equal((await meta(null)).status, 200);
+    const quiet = await tick();
+    assert.equal(quiet.big, null, "off until you turn it on");
+
+    assert.equal((await meta({ on: true, amount: 200, usual: false, skipCats: [], skipStores: [], since: today })).status, 200);
+    const t = await tick();
+    const names = (t.big?.hits ?? []).map((h) => h.title);
+    assert.ok(names.some((n) => n === "$263.40 at Sample Outfitters (pending)"), JSON.stringify(t.big));
+    for (const no of ["Sample Court", "SAMPLE CARD", "Sample Electronics", "Sample Books"]) assert.ok(!names.some((n) => n.includes(no)), `${no} must not fire: ${JSON.stringify(names)}`);
+    const hit = t.big.hits.find((h) => h.title.includes("Sample Outfitters"));
+    assert.equal(hit.body, "Over your $200 flag.");
+    assert.equal(hit.pending, true);
+    assert.equal(hit.path, "/transactions?q=Sample%20Outfitters");
+    assert.match(t.big.budget, /^(Left this month after it: \$[\d,]+|That puts you \$[\d,]+ past what's left this month\.)/, "says whether the budget can take it");
+
+    // Your exemptions: the store word silences it.
+    assert.equal((await meta({ on: true, amount: 200, skipStores: ["sample outfitters"], since: today })).status, 200);
+    assert.ok(!((await tick()).big?.hits ?? []).some((h) => h.title.includes("Sample Outfitters")));
+    // Turned on from tomorrow: today's charge is history.
+    const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+    assert.equal((await meta({ on: true, amount: 200, since: tomorrow })).status, 200);
+    assert.ok(!((await tick()).big?.hits ?? []).some((h) => h.title.includes("Sample Outfitters")));
+  } finally {
+    await meta(null);
+    await q("delete from public.recurring where id = $1", [rec.id]);
+    await q("delete from public.transactions where id = any($1)", [ids]);
+    await q("delete from public.accounts where id = $1", [off.id]);
+  }
+});

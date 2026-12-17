@@ -57,7 +57,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const days = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 864e5;
 const iso = (d: number) => new Date(d * 864e5).toISOString().slice(0, 10);
-const storeOf = (p: { merchant_name?: string | null; name: string }) => (p.merchant_name || p.name || "").toLowerCase().replace(/\s+/g, " ").trim();
+export const storeOf = (p: { merchant_name?: string | null; name: string }) => (p.merchant_name || p.name || "").toLowerCase().replace(/\s+/g, " ").trim();
 const daysIn = (month: string) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate();
 const nextMonth = (month: string) => new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 1)).toISOString().slice(0, 7);
 
@@ -91,7 +91,7 @@ export function fixedStores(streams: TStream[]) {
 /** A charge is one of your fixed ones when the store matches a repeat charge and so does the amount (within a tenth or
  * a dollar): a $12 monthly Amazon charge mustn't turn every Amazon order into a subscription. */
 export type Fixed = { store: string; amount: number };
-const isFixed = (p: Piece, fixed: Fixed[]) => {
+export const isFixed = (p: Piece, fixed: Fixed[]) => {
   const store = storeOf(p);
   return fixed.some((f) => f.store && (store === f.store || store.includes(f.store)) && Math.abs(p.amount - f.amount) <= Math.max(1, f.amount * 0.1));
 };

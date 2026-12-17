@@ -10,7 +10,7 @@ const { findPostgrest } = require("./lib/postgrest.cjs");
 const { dailyBackup } = require("./lib/backup.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
 const { renameEnvKeys } = require("./lib/legacy-names.cjs");
-const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText } = require("./lib/tick.cjs");
+const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText } = require("./lib/tick.cjs");
 const updater = require("./lib/updater.cjs");
 
 const APP_ID = "com.bagman.desktop";
@@ -260,6 +260,11 @@ async function tick({ sync = true, manual = false } = {}) {
       const la = linkAlertText(newLinks);
       if (la && !manual) notify(la.title, la.body, "/accounts#connections");
     } else if (lastSyncNote && !manual) notify("A bank needs you", `${lastSyncNote}. Open Bagman to fix it.`, "/accounts");
+    // Big purchases: shown once each, after a manual sync too (you'd still want to know).
+    const { fresh: newBig, told: bigTold } = newBigAlerts(r, settings.bigAlerts, r.today);
+    settings.bigAlerts = bigTold;
+    const ba = bigAlertText(newBig, r.big?.budget);
+    if (ba) notify(ba.title, ba.body, ba.path);
     log(`[tick] synced ${r.synced?.added ?? 0} new, ${r.synced?.errors ?? 0} errors, ${fresh.length} reminders`);
   } catch (e) {
     log(`[tick] failed: ${e?.message}`);

@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText } = require("../lib/tick.cjs");
+const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText } = require("../lib/tick.cjs");
 
 const result = {
   today: "2026-12-09",
@@ -57,4 +57,60 @@ test("bank link problems: shown once, again only after they're fixed and come ba
   assert.equal(syncNote({ links: [] , synced: { errors: 2 } }), null);
   assert.equal(syncNote({ links: [a] }), a.text);
   assert.equal(syncNote({ links: [a, b] }), "2 bank connections need you");
+});
+
+// Big-purchase alerts (0.4.9). Sample stores and amounts only.
+const hit = (o) => ({ key: "t1", account: "chk", store: "lantern outfitters", amount: 250, date: "2026-12-09", title: "$250.00 at Lantern Outfitters", body: "Over your $200 flag.", path: "/transactions?q=Lantern%20Outfitters", ...o });
+const big = (...hits) => ({ big: { hits, budget: "Left this month after it: $400." } });
+
+test("big purchase: shown once, and a pending charge that posts isn't shown again", () => {
+  const a = newBigAlerts(big(hit({ key: "p1", pending: true })), [], "2026-12-09");
+  assert.equal(a.fresh.length, 1);
+  // Next tick: still pending, same row.
+  assert.equal(newBigAlerts(big(hit({ key: "p1", pending: true })), a.told, "2026-12-09").fresh.length, 0);
+  // It posts a day later as a new row with a tip and the bank's other name for the store.
+  const b = newBigAlerts(big(hit({ key: "t9", amount: 262.5, store: "sq *lantern outf", date: "2026-12-10" })), a.told, "2026-12-10");
+  assert.equal(b.fresh.length, 0);
+  // And stays quiet after that.
+  assert.equal(newBigAlerts(big(hit({ key: "t9", amount: 262.5, store: "sq *lantern outf", date: "2026-12-10" })), b.told, "2026-12-11").fresh.length, 0);
+});
+
+test("big purchase: a second real purchase still gets its own alert", () => {
+  // Two pending purchases of about the same amount on one card: both are news.
+  const two = newBigAlerts(big(hit({ key: "p1", pending: true }), hit({ key: "p2", pending: true, store: "cedar grill" })), [], "2026-12-09");
+  assert.equal(two.fresh.length, 2);
+  // Once a pending one has been matched to its posting, a later purchase at that store is new.
+  const a = newBigAlerts(big(hit({ key: "p1", pending: true })), [], "2026-12-09");
+  const b = newBigAlerts(big(hit({ key: "t2" })), a.told, "2026-12-10");
+  assert.equal(b.fresh.length, 0);
+  assert.equal(newBigAlerts(big(hit({ key: "t3", amount: 255 })), b.told, "2026-12-11").fresh.length, 1);
+  // An already-posted purchase at the same store and amount is its own charge, not a repeat.
+  const c = newBigAlerts(big(hit({ key: "t4" })), [], "2026-12-09");
+  assert.equal(newBigAlerts(big(hit({ key: "t5" })), c.told, "2026-12-09").fresh.length, 1);
+  // A different account, or a very different amount, never matches a pending one.
+  const p = newBigAlerts(big(hit({ key: "p5", pending: true })), [], "2026-12-09").told;
+  assert.equal(newBigAlerts(big(hit({ key: "t6", account: "card2" })), p, "2026-12-10").fresh.length, 1);
+  assert.equal(newBigAlerts(big(hit({ key: "t7", amount: 600 })), p, "2026-12-10").fresh.length, 1);
+  // A posted charge dated before the pending one can't be its posting: when the store differs, it's a different purchase.
+  const q = newBigAlerts(big(hit({ key: "p6", pending: true, date: "2026-12-12" })), [], "2026-12-12").told;
+  assert.equal(newBigAlerts(big(hit({ key: "t8", store: "pebble books", date: "2026-12-08" })), q, "2026-12-12").fresh.length, 1);
+});
+
+test("big purchase: memory is kept 10 days, nothing to show is nothing", () => {
+  const a = newBigAlerts(big(hit({})), [], "2026-12-01");
+  assert.equal(newBigAlerts(big(), a.told, "2026-12-11").told.length, 1);
+  assert.equal(newBigAlerts(big(), a.told, "2026-12-12").told.length, 0);
+  assert.deepEqual(newBigAlerts({}, undefined, "2026-12-12"), { fresh: [], told: [] });
+  assert.deepEqual(newBigAlerts({ big: null }, "junk", "2026-12-12"), { fresh: [], told: [] });
+  assert.equal(bigAlertText([], "x"), null);
+});
+
+test("big purchase wording: one says whether the budget can take it, several add up", () => {
+  assert.deepEqual(bigAlertText([hit({})], "Left this month after it: $400."),
+    { title: "$250.00 at Lantern Outfitters", body: "Over your $200 flag. Left this month after it: $400.", path: "/transactions?q=Lantern%20Outfitters" });
+  assert.equal(bigAlertText([hit({})], null).body, "Over your $200 flag.");
+  const many = bigAlertText([hit({}), hit({ key: "t2", amount: 300, title: "$300.00 at Cedar Grill" })], "That puts you $50 past what's left this month.");
+  assert.equal(many.title, "2 big purchases, $550.00 in all");
+  assert.equal(many.body, "$250.00 at Lantern Outfitters; $300.00 at Cedar Grill. That puts you $50 past what's left this month.");
+  assert.equal(many.path, "/transactions");
 });
