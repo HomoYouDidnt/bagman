@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText } = require("../lib/tick.cjs");
+const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote } = require("../lib/tick.cjs");
 
 const result = {
   today: "2026-12-09",
@@ -113,4 +113,61 @@ test("big purchase wording: one says whether the budget can take it, several add
   assert.equal(many.title, "2 big purchases, $550.00 in all");
   assert.equal(many.body, "$250.00 at Lantern Outfitters; $300.00 at Cedar Grill. That puts you $50 past what's left this month.");
   assert.equal(many.path, "/transactions");
+});
+
+// Dec 21: Claude Code's login and Gmail's Google sign-in both lapsed and Bagman never said a word.
+test("a lapsed sign-in is shown once per drop, and again if it drops again after being fixed", () => {
+  const ai = { key: "ai", title: "Bagman's assistant can't reach Claude", text: "Claude Code is signed out on this computer. Run `claude auth login` in a terminal to sign in again.", path: "/settings#ai" };
+  const gmail = { key: "gmail", title: "Google signed Bagman out of Gmail", text: "Affirm plans and receipts stopped updating.", path: "/settings#banks" };
+  let r = newSigninAlerts({ signins: [ai] }, {}, "2026-12-21");
+  assert.deepEqual(r.fresh.map((x) => x.key), ["ai"]);
+  r = newSigninAlerts({ signins: [ai, gmail] }, r.told, "2026-12-21");
+  assert.deepEqual(r.fresh.map((x) => x.key), ["gmail"], "the one already shown isn't repeated");
+  r = newSigninAlerts({ signins: [ai, gmail] }, r.told, "2026-12-22");
+  assert.equal(r.fresh.length, 0, "nothing again the next sync");
+  r = newSigninAlerts({ signins: [gmail] }, r.told, "2026-12-22");
+  assert.deepEqual(Object.keys(r.told), ["gmail"], "fixed: dropped from what was shown");
+  r = newSigninAlerts({ signins: [ai, gmail] }, r.told, "2026-12-29");
+  assert.deepEqual(r.fresh.map((x) => x.key), ["ai"], "a second drop is shown again");
+  // An older server sends no list: nothing shown, nothing forgotten.
+  const kept = newSigninAlerts({}, { ai: "2026-12-21" }, "2026-12-22");
+  assert.deepEqual(kept, { fresh: [], told: { ai: "2026-12-21" } });
+  // No told yet (a settings file from before 0.5.0).
+  assert.equal(newSigninAlerts({ signins: [] }, undefined, "2026-12-21").fresh.length, 0);
+});
+
+test("a sign-in alert says what to do, one or several", () => {
+  const ai = { key: "ai", title: "Bagman's assistant can't reach Claude", text: "Run `claude auth login`.", path: "/settings#ai" };
+  const gmail = { key: "gmail", title: "Google signed Bagman out of Gmail", text: "Connect Gmail again.", path: "/settings#banks" };
+  assert.equal(signinAlertText([]), null);
+  assert.deepEqual(signinAlertText([ai]), { title: ai.title, body: ai.text, path: "/settings#ai" });
+  const two = signinAlertText([ai, gmail]);
+  assert.equal(two.title, "2 sign-ins need you");
+  assert.match(two.body, /Claude; Google signed/);
+});
+
+test("closed long enough to miss syncs: the Dec 16 to Dec 21 gap counts; a night off doesn't", () => {
+  const now = Date.parse("2026-12-21T16:17:30Z");
+  assert.ok(offGap("2026-12-16T23:25:08Z", now, 4) > 4 * 864e5, "the real five-day gap");
+  assert.equal(offGap("2026-12-21T08:00:00Z", now, 4), null, "closed overnight");
+  assert.equal(offGap("2026-12-20T06:00:00Z", now, 4), null, "34 hours: under a day and a half");
+  assert.ok(offGap("2026-12-20T04:00:00Z", now, 4), "36 hours and more counts");
+  // A long sync gap stretches it: syncing every 16 hours, 40 hours off is normal; at 4 hours it isn't.
+  assert.ok(offGap("2026-12-20T00:00:00Z", now, 4));
+  assert.equal(offGap("2026-12-20T00:00:00Z", now, 16), null);
+  assert.ok(offGap("2026-12-19T12:00:00Z", now, 16));
+  // Never synced, or a broken date: nothing to say.
+  assert.equal(offGap(null, now, 4), null);
+  assert.equal(offGap("not a date", now, 4), null);
+  // A clock that went backwards isn't a gap.
+  assert.equal(offGap("2026-12-25T00:00:00Z", now, 4), null);
+});
+
+test("the catch-up note says how long, and the start-at-sign-in tip only when it's off", () => {
+  const off = offNote(4.7 * 864e5, "2026-12-16T17:00:00Z", false);
+  assert.equal(off.title, "Bagman has caught up");
+  assert.match(off.body, /closed for 5 days \(last sync Dec 16\)/);
+  assert.match(off.body, /Start Bagman when I sign in to Windows/);
+  assert.doesNotMatch(offNote(4.7 * 864e5, "2026-12-16T17:00:00Z", true).body, /sign in to Windows/);
+  assert.match(offNote(1.6 * 864e5, "2026-12-19T17:00:00Z", true).body, /more than a day/);
 });

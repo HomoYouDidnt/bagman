@@ -29,10 +29,10 @@ export function configured(env: Env, s: CliState): ProviderInfo[] {
     {
       id: "claude", label: "Claude", model: s.claude.plan ? `Claude Code · ${s.claude.plan} plan` : "Claude Code",
       ready: s.claude.installed && s.claude.loggedIn,
-      reason: !s.claude.installed ? "Claude Code isn't installed" : !s.claude.loggedIn ? "Open Terminal and run `claude` once to sign in" : undefined,
+      reason: !s.claude.installed ? "Claude Code isn't installed" : !s.claude.loggedIn ? "Claude Code is signed out on this computer. Run `claude auth login` in a terminal to sign in again" : undefined,
       howTo: !s.claude.installed
-        ? [{ text: "Install Claude Code", href: "https://claude.com/claude-code", command: "npm install -g @anthropic-ai/claude-code" }, { text: "Sign in with your Claude plan", command: "claude" }]
-        : !s.claude.loggedIn ? [{ text: "Sign in with your Claude plan, then come back", command: "claude" }] : undefined,
+        ? [{ text: "Install Claude Code", href: "https://claude.com/claude-code", command: "npm install -g @anthropic-ai/claude-code" }, { text: "Sign in with your Claude plan", command: "claude auth login" }]
+        : !s.claude.loggedIn ? [{ text: "Sign in with your Claude plan, then come back", command: "claude auth login" }] : undefined,
     },
     {
       id: "codex", label: "ChatGPT", model: "Codex CLI", ready: s.codex.installed && s.codex.loggedIn,

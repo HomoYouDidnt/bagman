@@ -1158,3 +1158,37 @@ test("0.4.9 big-purchase alert: your amount fires from the tick with the budget 
     await q("delete from public.accounts where id = $1", [off.id]);
   }
 });
+
+// Dec 21: Claude Code's login ran out on a user's PC and Bagman's assistant just stopped. The real tick, with a stand-in
+// `claude` first on the server's PATH (through .env.local, which a restart picks up): signed out is reported with
+// the exact command; signed back in, it's gone. Nothing of the person's (no token, no address) is in the answer.
+test("0.5.0 sign-in check: a lapsed Claude Code login comes back from the tick with the command, and clears when fixed", { skip: !ready || process.platform === "win32" }, async () => {
+  const fs = require("node:fs");
+  const bin = mkdtempSync(join(tmpdir(), "bagman-fakecli-"));
+  const state = join(bin, "logged-in");
+  fs.writeFileSync(join(bin, "claude"), `#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then\n  if [ -f "${state}" ]; then echo '{"loggedIn":true,"subscriptionType":"max"}'; else echo '{"loggedIn":false,"authMethod":"none"}'; fi\n  exit 0\nfi\nexit 1\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+  const keyFile = join(dir, ".env.local");
+  const had = existsSync(keyFile) ? fs.readFileSync(keyFile, "utf8") : null;
+  const tick = async () => (await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json());
+  try {
+    fs.writeFileSync(keyFile, `${had ?? ""}${had && !had.endsWith("\n") ? "\n" : ""}PATH=${bin}:${process.env.PATH}\n`);
+    await svc.restartApp();
+    const out = await tick();
+    assert.ok(Array.isArray(out.signins), JSON.stringify(out.signins));
+    const ai = out.signins.find((x) => x.key === "ai");
+    assert.ok(ai, `signed out is reported: ${JSON.stringify(out.signins)}`);
+    assert.equal(ai.title, "Bagman's assistant can't reach Claude");
+    assert.match(ai.text, /`claude auth login`/);
+    assert.equal(ai.path, "/settings#ai");
+    assert.deepEqual(Object.keys(ai).sort(), ["key", "path", "text", "title"], "names and words only");
+
+    fs.writeFileSync(state, "");
+    const fixed = await tick();
+    assert.ok(!fixed.signins.some((x) => x.key === "ai"), `signed in again: nothing to say: ${JSON.stringify(fixed.signins)}`);
+  } finally {
+    if (had === null) rmSync(keyFile, { force: true }); else fs.writeFileSync(keyFile, had);
+    await svc.restartApp();
+    rmSync(bin, { recursive: true, force: true });
+  }
+});

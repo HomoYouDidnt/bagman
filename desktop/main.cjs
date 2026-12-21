@@ -4,13 +4,13 @@
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorage, nativeImage, powerMonitor, session } = require("electron");
 const { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { loadSettings, saveSettings, loadSecrets } = require("./lib/config.cjs");
+const { loadSettings, saveSettings, loadSecrets, loginDefault } = require("./lib/config.cjs");
 const { startServices, ANOTHER_COPY } = require("./lib/services.cjs");
 const { findPostgrest } = require("./lib/postgrest.cjs");
 const { dailyBackup } = require("./lib/backup.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
 const { renameEnvKeys } = require("./lib/legacy-names.cjs");
-const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText } = require("./lib/tick.cjs");
+const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote } = require("./lib/tick.cjs");
 const updater = require("./lib/updater.cjs");
 
 const APP_ID = "com.bagman.desktop";
@@ -40,6 +40,8 @@ let tickTimer = null;
 let lastLeft = null;
 let lastSyncNote = null;
 let lastLinks = []; // bank connections that need him, for the tray
+let lastSignins = []; // sign-ins that lapsed (the assistant's CLI, Gmail), for the tray
+let offSince = null; // { gap, lastTick } when Bagman was closed long enough to miss syncs; said after the next sync
 let tickRunning = false;
 let updateReady = null; // { manifest, zip } once a signed update is downloaded and checked
 let updateChecking = false;
@@ -192,7 +194,10 @@ async function start() {
     win.loadURL(signInUrl("/"));
     if (process.env.BAGMAN_DESKTOP_SHOTS) smokeShots(process.env.BAGMAN_DESKTOP_SHOTS);
     watchKeys();
-    scheduleTicks(60 * 1000);
+    const gap = offGap(settings.lastTick, Date.now(), settings.syncHours);
+    offSince = gap ? { gap, lastTick: settings.lastTick } : null;
+    if (gap) log(`[desktop] was closed ${Math.round(gap / 3600e3)} h since the last sync; syncing now`);
+    scheduleTicks(offSince ? 5 * 1000 : 60 * 1000);
     buildTray();
   } catch (e) {
     log(`[desktop] start failed: ${e?.stack ?? e}`);
@@ -265,6 +270,19 @@ async function tick({ sync = true, manual = false } = {}) {
     settings.bigAlerts = bigTold;
     const ba = bigAlertText(newBig, r.big?.budget);
     if (ba) notify(ba.title, ba.body, ba.path);
+    // Sign-ins that lapsed: shown once per drop, kept in the tray until fixed.
+    if (Array.isArray(r.signins)) lastSignins = r.signins;
+    const { fresh: newSignins, told: signinTold } = newSigninAlerts(r, settings.signinAlerts, r.today);
+    settings.signinAlerts = signinTold;
+    const sa = signinAlertText(newSignins);
+    if (sa) notify(sa.title, sa.body, sa.path);
+    if (newSignins.length) log(`[tick] sign-in needs you: ${newSignins.map((x) => x.key).join(", ")}`);
+    if (offSince && sync) {
+      const on = loginIsOn();
+      const n = offNote(offSince.gap, offSince.lastTick, on);
+      notify(n.title, n.body, "/accounts");
+      offSince = null;
+    }
     log(`[tick] synced ${r.synced?.added ?? 0} new, ${r.synced?.errors ?? 0} errors, ${fresh.length} reminders`);
   } catch (e) {
     log(`[tick] failed: ${e?.message}`);
@@ -449,7 +467,7 @@ function buildTray() {
     tray.on("click", showWindow);
   }
   tray.setToolTip(["Bagman", lastLeft].filter(Boolean).join("\n"));
-  const loginOn = app.getLoginItemSettings().openAtLogin;
+  const loginOn = loginIsOn();
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Open Bagman", click: showWindow },
@@ -457,6 +475,7 @@ function buildTray() {
       ...(lastLinks.length
         ? lastLinks.slice(0, 5).map((l) => ({ label: l.text.length > 90 ? `${l.text.slice(0, 89)}…` : l.text, click: () => openPage("/accounts#connections") }))
         : lastSyncNote ? [{ label: lastSyncNote, click: () => openPage("/accounts") }] : []),
+      ...lastSignins.slice(0, 2).map((x) => ({ label: x.title, click: () => openPage(x.path) })),
       { type: "separator" },
       { label: tickRunning ? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: () => tick({ sync: true, manual: true }) },
       { label: "Back up now", enabled: !!services?.pool, click: backupNow },
@@ -477,6 +496,15 @@ function buildTray() {
       { label: "Quit Bagman", click: quit },
     ]),
   );
+}
+
+// Windows matches the login entry on its arguments too: asked without "--hidden", it says off when it's on.
+function loginIsOn() {
+  try {
+    return app.getLoginItemSettings(process.platform === "win32" ? { args: ["--hidden"] } : undefined).openAtLogin;
+  } catch {
+    return !!settings?.startAtLogin;
+  }
 }
 
 // Keeps start-at-sign-in pointed at this copy of the app, wherever it was unpacked.
@@ -580,7 +608,14 @@ app.whenReady().then(async () => {
   checkLastUpdate();
   try { renameEnvKeys(dataDir, log); } catch (e) { log(`[desktop] couldn't rename old setting names: ${e.code ?? e.message}`); }
   secrets = loadSecrets(dataDir, crypt());
-  if (settings.startAtLogin && process.platform === "win32") refreshLoginItem();
+  // 0.5.0: on by default, once per install (a Dec 16 restart with it off left Bagman closed for five days). Only for
+  // the packaged app: a run from the source folder never touches the computer's sign-in list.
+  const loginTurnedOn = app.isPackaged && process.platform === "win32" && loginDefault(settings);
+  if (loginTurnedOn) {
+    saveSettings(dataDir, settings);
+    log("[desktop] start at sign-in turned on (0.5.0 default)");
+  }
+  if (settings.startAtLogin && process.platform === "win32" && app.isPackaged) refreshLoginItem();
   guardWindowRequests();
   createWindow();
   buildTray();

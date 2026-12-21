@@ -14,11 +14,11 @@ const get = (s: Partial<CliState> = {}, env: Record<string, string> = {}) =>
 
 let p = get();
 assert.deepEqual(Object.values(p).map((x) => x.ready), [false, false, false, false, false]);
-assert.ok(p.claude.howTo?.some((h) => h.command === "claude"), "install steps include signing in");
+assert.ok(p.claude.howTo?.some((h) => h.command === "claude auth login"), "install steps include signing in");
 
 p = get({ claude: { installed: true, loggedIn: false } });
 assert.equal(p.claude.ready, false);
-assert.match(p.claude.reason!, /run `claude` once/);
+assert.match(p.claude.reason!, /run `claude auth login`/i);
 
 p = get({ claude: { installed: true, loggedIn: true, plan: "Max" }, codex: { installed: true, loggedIn: true }, gemini: { installed: true } });
 assert.equal(p.claude.ready, true);

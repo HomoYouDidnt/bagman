@@ -114,4 +114,41 @@ function bigAlertText(items, budget) {
   return { title: `${items.length} big purchases, ${money(total)} in all`, body: `${names}.${tail}`, path: "/transactions" };
 }
 
-module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText };
+// Sign-ins that lapsed (src/lib/signin-health.ts): told maps a key ("ai", "gmail") to the day it was shown. Shown once
+// per drop: fixed, it drops out, so a second drop is shown again. An older server sends no list: nothing changes.
+function newSigninAlerts(result, told, today) {
+  if (!Array.isArray(result?.signins)) return { fresh: [], told: told ?? {} };
+  const now = new Set(result.signins.map((x) => x.key));
+  const kept = Object.fromEntries(Object.entries(told ?? {}).filter(([k]) => now.has(k)));
+  const fresh = result.signins.filter((x) => !kept[x.key]);
+  for (const x of fresh) kept[x.key] = today;
+  return { fresh, told: kept };
+}
+
+function signinAlertText(items) {
+  if (!items.length) return null;
+  if (items.length === 1) return { title: items[0].title, body: items[0].text, path: items[0].path };
+  return { title: `${items.length} sign-ins need you`, body: `${items.map((x) => x.title).join("; ")}. Open Settings to fix them.`, path: items[0].path };
+}
+
+// Bagman wasn't running long enough to miss syncs (a restart with start-at-sign-in off, Dec 16): a day and a half, or
+// three sync gaps, whichever is longer. Returns the gap in ms, or null.
+function offGap(lastTick, now, syncHours) {
+  if (!lastTick) return null;
+  const gap = now - Date.parse(lastTick);
+  if (!Number.isFinite(gap)) return null;
+  return gap >= Math.max(1.5 * 864e5, 3 * (Number(syncHours) || 4) * 3600e3) ? gap : null;
+}
+
+// Said once, after the first sync back. loginOn: Bagman already starts with Windows, so the tip is left out.
+function offNote(gap, lastTick, loginOn) {
+  const days = gap / 864e5;
+  const since = new Date(lastTick).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const span = days >= 2 ? `${Math.round(days)} days` : "more than a day";
+  return {
+    title: "Bagman has caught up",
+    body: `It was closed for ${span} (last sync ${since}), so nothing synced then. It's up to date now.` + (loginOn ? "" : " Tick \"Start Bagman when I sign in to Windows\" in the tray menu so a restart doesn't stop it."),
+  };
+}
+
+module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote };

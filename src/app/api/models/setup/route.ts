@@ -3,7 +3,7 @@ import { isLocalRequest } from "@/lib/llm/agent-auth";
 import { aiProviders, type ProviderId } from "@/lib/llm/providers";
 import { createClient } from "@/utils/supabase/server";
 
-const SIGN_IN: Partial<Record<ProviderId, string>> = { claude: "claude", codex: "codex login", gemini: "gemini", opencode: "opencode auth login" };
+const SIGN_IN: Partial<Record<ProviderId, string>> = { claude: "claude auth login", codex: "codex login", gemini: "gemini", opencode: "opencode auth login" };
 
 const run = (bin: string, args: string[]) =>
   new Promise<boolean>((resolve) => execFile(bin, args, { timeout: 30_000 }, (err) => resolve(!err)));

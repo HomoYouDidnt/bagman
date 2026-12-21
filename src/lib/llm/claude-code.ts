@@ -118,7 +118,7 @@ export async function runClaudeCode(o: { messages: ChatMessage[]; sessionId?: st
         console.error("[bagman] claude code:", failed || `exit ${code}`);
         o.emit(
           /log ?in|auth|sign/i.test(failed)
-            ? "\n\nClaude Code isn't signed in. Open Terminal, run `claude` once to sign in, then try again."
+            ? "\n\nClaude Code is signed out on this computer. Run `claude auth login` in a terminal to sign in again, then try again."
             : /unrecognized_model/i.test(failed)
               ? "\n\nClaude Code doesn't recognise that model. Pick another in Settings, AI assistant."
               : /limit|usage/i.test(failed)

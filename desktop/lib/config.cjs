@@ -9,7 +9,8 @@ const { join } = require("node:path");
 const DEFAULTS = {
   mode: null, // "embedded": the app's own database, the only kind there is (null until the first start)
   syncHours: 4,
-  startAtLogin: false,
+  startAtLogin: true, // since 0.5.0: a restart with it off left Bagman closed for days (Dec 16); untick in the tray
+  loginDefault: 0, // 1 once startAtLogin was turned on by default for this install (loginDefault below)
   notified: {}, // reminder key -> day shown, so each bill warns once
   bigAlerts: [], // big purchases shown (lib/tick.cjs newBigAlerts), kept 10 days
   lastTick: null,
@@ -40,6 +41,16 @@ function saveSettings(dir, s) {
   const cutoff = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
   const notified = Object.fromEntries(Object.entries(s.notified ?? {}).filter(([, day]) => day >= cutoff));
   atomicWrite(join(dir, "settings.json"), JSON.stringify({ ...s, notified }, null, 2));
+}
+
+// Once per install, start-at-sign-in is turned on (0.5.0). Returns whether it changed, so the app can say so once.
+// After that the tray's tick is the person's own choice and is never turned back on.
+function loginDefault(s) {
+  if (s.loginDefault >= 1) return false;
+  const was = s.startAtLogin === true;
+  s.startAtLogin = true;
+  s.loginDefault = 1;
+  return !was;
 }
 
 const secret = (n = 32) => randomBytes(n).toString("base64url");
@@ -84,4 +95,4 @@ function parseEnvFile(path) {
 const DESKTOP_OWNED = /^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_DB_URL|SUPABASE_DB_PASSWORD|BAGMAN_DATA_DIR|BAGMAN_DESKTOP_KEY|BAGMAN_VAULT_KEY|PORT|HOSTNAME|NODE_ENV)$/;
 const userEnv = (dir) => Object.fromEntries(Object.entries(parseEnvFile(join(dir, ".env.local"))).filter(([k]) => !DESKTOP_OWNED.test(k)));
 
-module.exports = { DEFAULTS, loadSettings, saveSettings, loadSecrets, saveSecrets, parseEnvFile, userEnv, DESKTOP_OWNED };
+module.exports = { DEFAULTS, loadSettings, loginDefault, saveSettings, loadSecrets, saveSecrets, parseEnvFile, userEnv, DESKTOP_OWNED };
