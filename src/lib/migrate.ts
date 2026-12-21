@@ -43,9 +43,14 @@ type Exec = (sql: string) => Promise<Record<string, unknown>[]>;
 async function run(exec: Exec, files: string[], apply: boolean): Promise<MigrationResult> {
   const exists = async (table: string) => (await exec(`select to_regclass(${lit(`public.${table}`)}) is not null as ok`))[0]?.ok === true;
   const fresh = !(await exists("schema_migrations"));
-  await exec(`create table if not exists public.schema_migrations (name text primary key, applied_at timestamptz not null default now());
+  // Only when it's missing or still open: any DDL makes PostgREST reload its table list (bootstrap.sql), and a request
+  // that lands mid-reload is told the table doesn't exist. Run on every start, it did that each time Bagman opened.
+  const locked = !fresh && (await exec("select relrowsecurity as ok from pg_class where oid = 'public.schema_migrations'::regclass"))[0]?.ok === true;
+  if (!locked) {
+    await exec(`create table if not exists public.schema_migrations (name text primary key, applied_at timestamptz not null default now());
     alter table public.schema_migrations enable row level security;
     revoke all on public.schema_migrations from anon, authenticated;`);
+  }
   if (fresh) {
     for (const f of files) if (MARKERS[f] && (await exists(MARKERS[f]))) await exec(`insert into public.schema_migrations (name) values (${lit(f)}) on conflict do nothing`);
   }

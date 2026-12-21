@@ -1192,3 +1192,16 @@ test("0.5.0 sign-in check: a lapsed Claude Code login comes back from the tick w
     rmSync(bin, { recursive: true, force: true });
   }
 });
+
+// Dec 21 Windows check: every start re-ran the migration table's DDL, so PostgREST reloaded its table list each time
+// Bagman opened, and a request in that moment was told public.accounts doesn't exist. Opening with nothing to update
+// now changes nothing, and the tables are there for the very first request.
+test("0.5.0: opening Bagman with nothing to update doesn't make PostgREST reload, and the first request finds its tables", { skip: !ready }, async () => {
+  const from = logs.length;
+  await svc.restartApp();
+  const during = logs.slice(from).join("\n");
+  assert.doesNotMatch(during, /Received a schema cache reload message/, during.slice(-2000));
+  assert.doesNotMatch(during, /database updated/);
+  const first = await rest("/accounts?select=id", { bearer: token });
+  assert.equal(first.status, 200, await first.clone().text());
+});

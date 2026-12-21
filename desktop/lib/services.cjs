@@ -10,6 +10,7 @@ const { createAuth } = require("./auth.cjs");
 const { createGateway } = require("./gateway.cjs");
 const { findPostgrest, postgrestConfig, startPostgrest, waitReady } = require("./postgrest.cjs");
 const { startNext, waitHttp } = require("./next-server.cjs");
+const { schemaWatch } = require("./schema-watch.cjs");
 const { userEnv } = require("./config.cjs");
 
 // Bagman's pages are built against these two values (scripts/prepare-app.mjs); the gateway makes them real.
@@ -61,6 +62,7 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
     const siteUrl = `http://127.0.0.1:${nextPort}`;
     const desktopKey = randomBytes(32).toString("base64url");
     let pool, dbUrl, anonKey, serviceKey, gateway;
+    const schema = schemaWatch(); // waits out PostgREST's reload after the app updates the database (schema-watch.cjs)
 
     if (settings.mode === "embedded") {
       const binary = findPostgrest(binDirs);
@@ -78,7 +80,7 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
         binary,
         configPath: join(dataDir, "postgrest.conf"),
         config: postgrestConfig({ dbPort: db.pg.options.port, authenticatorPassword: secrets.authenticatorPassword, jwtSecret: secrets.jwtSecret, port: restPort }),
-        onLog: (m) => log(`[rest] ${m}`),
+        onLog: (m) => { schema.rest(m); log(`[rest] ${m}`); },
       });
       stops.push(async () => rest.kill());
       if (!(await waitReady(restPort))) throw new Error("Bagman's data server didn't start.");
@@ -108,13 +110,14 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
     let wanted = true;
     const launch = async () => {
       say("Opening Bagman…");
-      child = startNext({ execPath, appDir, port: nextPort, env: { ...env, ...userEnv(dataDir), BAGMAN_DATA_DIR: dataDir }, allowHosts: settings.allowHosts ?? [], onLog: (m) => log(`[app] ${m}`) });
+      child = startNext({ execPath, appDir, port: nextPort, env: { ...env, ...userEnv(dataDir), BAGMAN_DATA_DIR: dataDir }, allowHosts: settings.allowHosts ?? [], onLog: (m) => { schema.app(m); log(`[app] ${m}`); } });
       const me = child;
       me.on("exit", (code) => {
         log(`[app] exited ${code}`);
         if (wanted && me === child) setTimeout(() => wanted && me === child && launch().catch((e) => log(`[app] restart failed: ${e.message}`)), 2000);
       });
       if (!(await waitHttp(`${siteUrl}/api/setup/first-run`, 90000, () => me.exitCode === null))) throw new Error("Bagman's server didn't start. The log in the data folder says why.");
+      if (!(await schema.wait())) log("[rest] still reloading its table list after 15 s; going on");
     };
     await launch();
     stops.push(async () => {
