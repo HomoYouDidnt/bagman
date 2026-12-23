@@ -316,8 +316,12 @@ test("receipts: added by hand or found in email, matched to the charge, shown on
     cwd: join(__dirname, "..", ".."), encoding: "utf8", timeout: 60000,
     env: { ...process.env, SUPABASE_URL: GW, SERVICE_KEY: svc.serviceKey, BAGMAN_VAULT_KEY: vaultKey, BAGMAN_DATA_DIR: dir, USER_ID: userId, SEAL: seal ? "1" : "" } })).stdout);
   const first = await find(true);
-  assert.deepEqual(first.result, { looked: 4, found: 1, same_order: 1, matched: 1, more: false }, JSON.stringify(first));
-  const [e] = (await q("select merchant, amount::float8 amount, receipt_date::text d, order_ref, transaction_id, files from public.receipts where user_id = $1 and source = 'email'", [userId])).rows;
+  // 4 store mails and Amazon's 2 (its box has no charge in this database: left open, not matched to anything).
+  assert.deepEqual(first.result, { looked: 6, found: 1, same_order: 1, matched: 1, more: false, amazon: { charges: 0, open: 1, affirm: 0, more: false } }, JSON.stringify(first));
+  const amz = (await q("select kind, day::text d, data from public.amazon_mail where user_id = $1 order by message_id", [userId])).rows;
+  assert.deepEqual(amz.map((m) => [m.kind, m.d]), [["order", "2026-12-09"], ["ship", "2026-12-10"]]);
+  assert.deepEqual(amz[1].data, { total: 4250, orders: ["111-0000009-0000009"], label: "Sample Lamp" }, "float noise rounded to the cent");
+  const [e] = (await q("select merchant, amount::float8 amount, receipt_date::text d, order_ref, transaction_id, files from public.receipts where user_id = $1 and source = 'email' and message_id not like 'amz%'", [userId])).rows;
   assert.deepEqual({ m: e.merchant, a: e.amount, d: e.d, o: e.order_ref, t: e.transaction_id }, { m: "Kettle & Pine", a: 33.1, d: "2026-12-07", o: "KP-55120", t: kettle });
   assert.deepEqual(e.files.map((f) => f.mime), ["text/html", "application/pdf"]);
   const copy = fs.readFileSync(join(dir, "receipts", e.files[0].file), "utf8");
@@ -325,7 +329,7 @@ test("receipts: added by hand or found in email, matched to the charge, shown on
   const html = await fetch(`${svc.siteUrl}/api/receipts/file/${e.files[0].file}`, { headers: { cookie: jar } });
   assert.match(html.headers.get("content-security-policy"), /default-src 'none'.*sandbox/);
   const again = await find(false);
-  assert.equal(again.result.looked, 4, "nothing read twice");
+  assert.equal(again.result.looked, 6, "nothing read twice");
   assert.deepEqual(again.calls.filter((c) => c.includes("/messages/")), [], "no email opened a second time");
 
   // The page lists both; the tax export has the spreadsheet and both receipts' files.
@@ -1204,4 +1208,74 @@ test("0.5.0: opening Bagman with nothing to update doesn't make PostgREST reload
   assert.doesNotMatch(during, /database updated/);
   const first = await rest("/accounts?select=id", { bearer: token });
   assert.equal(first.status, 200, await first.clone().text());
+});
+
+// Amazon (Dec 23 ask): one order reaches the bank as several charges, and one box can hold two orders. The real tick
+// against made-up Amazon mail and charges: each charge gets a receipt that says which order and box it was, a box no
+// charge adds up to is left open with why, and a second run changes nothing.
+test("0.5.1 Amazon: each charge is tied to its order and box; a box nothing adds up to is open, never guessed", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  // Amazon mail an earlier test read (its made-up lamp box) would be planned too: start clean.
+  await q("delete from public.receipts where user_id = $1 and message_id like 'amz%'", [userId]);
+  await q("delete from public.amazon_mail where user_id = $1", [userId]);
+  const today = appToday();
+  const ago = (n) => new Date(Date.parse(`${today}T12:00:00Z`) - n * 864e5).toISOString().slice(0, 10);
+  const [{ id: checking }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const A = "111-0000001-0000001", B = "111-0000002-0000002", C = "111-0000003-0000003", D = "111-0000004-0000004";
+  const mail = [
+    ["sampleOrderA1", "order", ago(9), { orders: [{ order: A, total: 4010 }], label: "Sample Throws, Sample Notebooks" }],
+    ["sampleShipA01", "ship", ago(9), { total: 1467, orders: [A], label: "Sample Supplements" }],
+    ["sampleShipA02", "ship", ago(9), { total: 2543, orders: [A], label: "Sample Notebooks" }],
+    ["sampleOrderBC", "order", ago(8), { orders: [{ order: B, total: 2611 }, { order: C, total: 3166 }], label: "Sample Mug, Sample Throw" }],
+    ["sampleShipBC1", "ship", ago(8), { total: 5777, orders: [B, C], label: "Sample Mug, Sample Throw" }],
+    ["sampleOrderD1", "order", ago(7), { orders: [{ order: D, total: 5000 }], label: "Sample Lamp" }],
+    ["sampleShipD01", "ship", ago(7), { total: 5000, orders: [D], label: "Sample Lamp" }],
+  ];
+  for (const [id, kind, day, data] of mail) await q("insert into public.amazon_mail (user_id, message_id, kind, day, data) values ($1, $2, $3, $4, $5)", [userId, id, kind, day, data]);
+  const ids = (await q(`insert into public.transactions (user_id, account_id, date, amount, name, manual, pending, ignored) values
+      ($1, $2, $3, 14.67, 'AMAZON MARK* SAMPLE01 AMAZON.COM/WA', true, false, false),
+      ($1, $2, $3, 25.43, 'AMAZON MARK* SAMPLE02 AMAZON.COM/WA', true, false, false),
+      ($1, $2, $4, 26.11, 'AMAZON MARK* SAMPLE03 AMAZON.COM/WA', true, false, false),
+      ($1, $2, $4, 31.66, 'AMAZON.COM', true, false, false),
+      ($1, $2, $5, 35.00, 'AMAZON MARK* SAMPLE04 AMAZON.COM/WA', true, false, false),
+      ($1, $2, $5, 31.66, 'Amazon Prime', true, false, false)
+    returning id, amount::float8 as amount, name`, [userId, checking, ago(9), ago(8), ago(7)])).rows;
+  const byAmount = (n, name = /AMAZON/) => ids.find((t) => t.amount === n && name.test(t.name)).id;
+  const tick = async () => (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({}) })).json();
+  const mine = async () => (await q("select message_id, amount::float8 as amount, transaction_id, matched, note, order_ref from public.receipts where user_id = $1 and message_id like 'amz%' order by amount", [userId])).rows;
+  try {
+    await tick();
+    const got = await mine();
+    const linked = got.filter((r) => r.transaction_id);
+    assert.deepEqual(linked.map((r) => [r.amount, r.transaction_id]).sort(), [[14.67, byAmount(14.67)], [25.43, byAmount(25.43)], [26.11, byAmount(26.11)], [31.66, byAmount(31.66, /^AMAZON\.COM$/)]].sort(), JSON.stringify(got));
+    assert.ok(linked.every((r) => r.matched === "auto"));
+    assert.match(linked.find((r) => r.amount === 14.67).note, /^Amazon: Sample Supplements\. Part of order 111-0000001-0000001 \(\$40\.10\), sent in more than one box\./);
+    assert.match(linked.find((r) => r.amount === 26.11).note, /This charge is order 111-0000002-0000002 \(\$26\.11\); the box held 2 orders \(\$57\.77\)/);
+    assert.ok(!linked.some((r) => r.transaction_id === byAmount(31.66, /Prime/)), "Prime is never an Amazon box, even at the same amount");
+    // The $50 lamp: only a $35 Amazon charge that week. Open, with why; the $35 isn't claimed.
+    const open = got.filter((r) => !r.transaction_id);
+    assert.equal(open.length, 1);
+    assert.equal(open[0].amount, 50);
+    assert.equal(open[0].matched, "none");
+    assert.match(open[0].note, /No Amazon charge adds up to \$50\.00\. A gift card, points, another card or Affirm/);
+    // The receipt shows on its charge in the app, the same way any receipt does.
+    const seen = await (await rest(`/receipts?select=note,transaction_id&transaction_id=eq.${byAmount(25.43)}`, { bearer: token })).json();
+    assert.equal(seen.length, 1);
+    // A second run changes nothing.
+    await tick();
+    assert.deepEqual(await mine(), got);
+    // You pick the $35 for the lamp by hand: it stays yours, and the matcher never moves it.
+    await q("update public.receipts set transaction_id = $1, matched = 'hand' where message_id = $2", [byAmount(35), open[0].message_id]);
+    await tick();
+    const after = await mine();
+    assert.equal(after.find((r) => r.message_id === open[0].message_id).transaction_id, byAmount(35));
+    assert.equal(after.length, got.length);
+    // The plain receipt finder never matches the matcher's own receipts (so nothing is counted twice).
+    const generic = (await q("select count(*)::int n from public.receipts where user_id = $1 and message_id like 'amz%' and matched = 'auto' and transaction_id = $2", [userId, byAmount(35)])).rows[0].n;
+    assert.equal(generic, 0);
+  } finally {
+    await q("delete from public.receipts where user_id = $1 and message_id like 'amz%'", [userId]);
+    await q("delete from public.amazon_mail where user_id = $1", [userId]);
+    await q("delete from public.transactions where id = any($1)", [ids.map((t) => t.id)]);
+  }
 });

@@ -33,17 +33,23 @@ const MAIL = {
   conf0003: { payload: { mimeType: "text/plain", headers: h('"Kettle & Pine" <orders@kettlepine.example>', "Order confirmation", "Tue, 8 Dec 2026 10:00:00 -0500"), body: { data: b64("Order total: $33.10") } } },
   news0004: { payload: { mimeType: "text/plain", headers: h('"Kettle & Pine" <news@kettlepine.example>', "Your receipt of our newsletter", "Tue, 8 Dec 2026 10:00:00 -0500"), body: { data: b64("No totals here.") } } },
 };
+// Amazon's own mail (made up, shaped like the real thing): the order and its box. Read by the Amazon side alone.
+const AMAZON = {
+  amzo0005: { payload: { mimeType: "text/plain", headers: h('"Amazon.com" <auto-confirm@amazon.com>', "Ordered 1 item: Sample Lamp", "Wed, 9 Dec 2026 14:00:00 +0000"), body: { data: b64("Sample, thanks for your order!\nOrder #\n\u202b111-0000009-0000009\nView or edit order\nhttps://www.amazon.com/your-orders/order-details?orderID=111-0000009-0000009\nGrand Total:\n42.5 USD") } } },
+  amzs0006: { payload: { mimeType: "text/plain", headers: h('"Amazon.com" <shipment-tracking@amazon.com>', "Shipped 1 item: Sample Lamp", "Thu, 10 Dec 2026 02:00:00 +0000"), body: { data: b64("Sample, your package was shipped!\nOrder #\n\u202b111-0000009-0000009\nTrack package\nhttps://www.amazon.com/progress-tracker/package?orderId=111-0000009-0000009&shipmentId=X\nTotal\n42.499999999999996 USD") } } },
+};
 const calls = [];
 const fake = async (url, init) => {
   const u = new URL(url);
   calls.push(u.pathname + (u.searchParams.get("q") ? "?q" : ""));
   if (u.host === "oauth2.googleapis.com") return Response.json({ access_token: "made-up-access", expires_in: 3600 });
   if (init?.headers?.authorization !== "Bearer made-up-access") return new Response("{}", { status: 401 });
-  if (u.pathname.endsWith("/messages")) return Response.json({ messages: Object.keys(MAIL).map((id) => ({ id })) });
+  // The Amazon read asks for Amazon's three senders; the receipt finder's own query leaves them out.
+  if (u.pathname.endsWith("/messages")) return Response.json({ messages: Object.keys((u.searchParams.get("q") ?? "").startsWith("from:(auto-confirm@amazon.com") ? AMAZON : MAIL).map((id) => ({ id })) });
   const att = /\/messages\/(\w+)\/attachments\/(\w+)$/.exec(u.pathname);
   if (att) return Response.json({ data: b64(PDF), size: PDF.length });
   const id = /\/messages\/(\w+)$/.exec(u.pathname)?.[1];
-  if (id && MAIL[id]) return Response.json({ id, ...MAIL[id] });
+  if (id && (MAIL[id] ?? AMAZON[id])) return Response.json({ id, ...(MAIL[id] ?? AMAZON[id]) });
   return new Response("{}", { status: 404 });
 };
 console.log(JSON.stringify({ result: await syncReceipts(uid, fake), calls }));

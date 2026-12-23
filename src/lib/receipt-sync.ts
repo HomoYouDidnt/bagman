@@ -5,6 +5,7 @@ import { htmlText } from "@/lib/affirm";
 import { accessToken, getAttachment, getFullMail, GmailError, listIds } from "@/lib/gmail";
 import { bestMatch, mailCopy, MAX_FILE, parseReceipt, RECEIPT_QUERY, sameOrder, sniff, type Charge, type Found } from "@/lib/receipts";
 import { saveFile } from "@/lib/receipt-store";
+import { matchAmazon, readAmazon, type AmazonResult } from "@/lib/amazon-sync";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // The receipt finder and the matcher. Runs as the server, so every query names the user. Mail is read with the same
@@ -15,9 +16,12 @@ const db = () => createAdminClient();
 
 /** Emails one read looks at, at most: about 45 seconds of Google's per-minute allowance. */
 export const PER_READ = 60;
+/** Amazon mails one read looks at, besides: they're short, and a busy month is a hundred of them. */
+export const AMAZON_PER_READ = 40;
 
 export type FileRef = { file: string; name: string; mime: string; size: number };
-export type ReceiptsResult = { looked: number; found: number; same_order: number; matched: number; more: boolean };
+/** amazon: Amazon charges tied to their order and box, boxes no charge fits yet, boxes Affirm paid (lib/amazon.ts). */
+export type ReceiptsResult = { looked: number; found: number; same_order: number; matched: number; more: boolean; amazon?: AmazonResult & { more: boolean } };
 
 const ERRORS: Record<string, string> = {
   signed_out: "Google signed Bagman out. Connect Gmail again in Settings.",
@@ -85,9 +89,13 @@ export async function syncReceipts(userId: string, f: typeof fetch = fetch, max 
       const { error } = await admin.from("receipt_mail").upsert({ user_id: userId, message_id: id, kind }, { onConflict: "user_id,message_id", ignoreDuplicates: true });
       if (error) throw error;
     }
-    const matched = await matchReceipts(userId, admin);
+    // Amazon's own mail: read apart, because one order there is often several charges (lib/amazon.ts).
+    const amz = await readAmazon(userId, f, token, AMAZON_PER_READ, !before?.amazon || before.amazon.more, admin);
+    const found_ = await matchAmazon(userId, new Date().toISOString().slice(0, 10), admin);
+    const matched = await matchReceipts(userId, admin, false);
+    const amazon = { ...found_, more: amz.more };
     const prev = before ?? { looked: 0, found: 0, same_order: 0, matched: 0, more: false };
-    const result: ReceiptsResult = { looked: prev.looked + ids.length, found: prev.found + found, same_order: prev.same_order + same, matched, more: all.length > ids.length };
+    const result: ReceiptsResult = { looked: prev.looked + ids.length + amz.read, found: prev.found + found, same_order: prev.same_order + same, matched, more: all.length > ids.length || amz.more, amazon };
     await stamp({ receipts_error: null, receipts_result: result });
     return result;
   } catch (e) {
@@ -103,10 +111,13 @@ export async function syncReceipts(userId: string, f: typeof fetch = fetch, max 
  * Matches unmatched receipts to charges, where it's plain which one (lib/receipts.ts bestMatch). Run after every
  * receipt read, upload and bank sync. Returns how many it matched.
  */
-export async function matchReceipts(userId: string, admin: SupabaseClient = db()): Promise<number> {
+export async function matchReceipts(userId: string, admin: SupabaseClient = db(), amazon = true): Promise<number> {
+  // Amazon first: its charges are worked out per box, and the receipts it makes are its own (message_id "amz…").
+  if (amazon) await matchAmazon(userId, new Date().toISOString().slice(0, 10), admin).catch((e) => console.error("[bagman] amazon matcher:", e instanceof Error ? e.message : e));
   const since = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   const { data: open } = await admin.from("receipts").select("id, amount, charged, receipt_date, merchant").eq("user_id", userId).is("transaction_id", null)
-    .eq("hidden", false).in("matched", ["none", "auto"]).not("amount", "is", null).gte("receipt_date", since).limit(500);
+    .eq("hidden", false).in("matched", ["none", "auto"]).not("amount", "is", null).gte("receipt_date", since)
+    .or("message_id.is.null,message_id.not.like.amz*").limit(500);
   if (!open?.length) return 0;
   const dates = open.map((r) => r.receipt_date as string).sort();
   const lo = new Date(Date.parse(dates[0]) - 3 * 864e5).toISOString().slice(0, 10);

@@ -4,10 +4,11 @@ import { flatten } from "./affirm.ts";
 
 /**
  * Store mail worth a look: Gmail's Purchases tab, or a subject that says receipt, invoice or order. Never Affirm (the
- * Affirm reader has its own), never Promotions (sales and carts left behind), never chats.
+ * Affirm reader has its own), never Amazon's order and shipping mail (amazon.ts splits those into their charges), never
+ * Promotions (sales and carts left behind), never chats.
  */
 export const RECEIPT_QUERY =
-  '(category:purchases OR subject:(receipt OR invoice OR "order confirmation" OR "order confirmed" OR "your order" OR "thanks for your order" OR "thank you for your order" OR "purchase confirmation" OR "payment confirmation" OR "payment received")) -category:promotions -from:affirm.com -in:chats';
+  '(category:purchases OR subject:(receipt OR invoice OR "order confirmation" OR "order confirmed" OR "your order" OR "thanks for your order" OR "thank you for your order" OR "purchase confirmation" OR "payment confirmation" OR "payment received")) -category:promotions -from:affirm.com -from:(auto-confirm@amazon.com OR shipment-tracking@amazon.com OR payments-messages@amazon.com) -in:chats';
 
 export type MailIn = { id: string; subject: string; from: string; date: string; text: string };
 /** amount is the order's total; charged is what reached the card when store credit or a gift card paid part of it. */

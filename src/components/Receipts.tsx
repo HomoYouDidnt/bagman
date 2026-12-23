@@ -14,7 +14,7 @@ export type ReceiptView = {
   id: string; source: "email" | "upload"; merchant: string | null; amount: number | null; charged: number | null; receipt_date: string | null; order_ref: string | null;
   files: FileRef[]; matched: "none" | "auto" | "hand"; tax: boolean; note: string | null; created_at: string; charge: ChargeView | null; options: ChargeView[];
 };
-type Finder = { connected: boolean; on: boolean; lastRead: string | null; error: string | null; result: { looked: number; found: number; matched: number; more: boolean } | null };
+type Finder = { connected: boolean; on: boolean; lastRead: string | null; error: string | null; result: { looked: number; found: number; matched: number; more: boolean; amazon?: { charges: number; open: number; affirm: number } } | null };
 
 async function post(body: Record<string, unknown>) {
   const r = await fetch("/api/receipts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -249,7 +249,7 @@ function FinderCard({ finder, onChange }: { finder: Finder; onChange: () => void
         </label>
       </div>
       <p className="text-sm text-muted">
-        Bagman looks at store emails (Gmail&apos;s Purchases tab, and subjects like receipt, invoice or order confirmation) and keeps the store, total, day and a copy of the email on this computer. It never sends mail anywhere.
+        Bagman looks at store emails (Gmail&apos;s Purchases tab, and subjects like receipt, invoice or order confirmation) and keeps the store, total, day and a copy of the email on this computer. Amazon orders get split into the charges Amazon really made: one for each box, and one for each order in a box, each saying which order it was. It never sends mail anywhere.
         {finder.on ? " It looks again every few hours." : ""}
       </p>
       {finder.on && (
@@ -257,7 +257,7 @@ function FinderCard({ finder, onChange }: { finder: Finder; onChange: () => void
           <button disabled={busy} onClick={() => run({ action: "find" }, (j) => `Found ${j.found ?? 0} receipts so far, ${j.matched ?? 0} matched just now`)} className="btn">
             {busy ? "Looking… (about 80 emails a minute)" : "Look now"}
           </button>
-          {r && <span className="text-xs text-muted">{r.looked} emails looked at, {r.found} receipts{r.more ? ", more to read next time" : ""}</span>}
+          {r && <span className="text-xs text-muted">{r.looked} emails looked at, {r.found} receipts{r.amazon ? `, ${r.amazon.charges} Amazon charge${r.amazon.charges === 1 ? "" : "s"} tied to their order${r.amazon.open ? `, ${r.amazon.open} Amazon box${r.amazon.open === 1 ? "" : "es"} no charge fits yet` : ""}${r.amazon.affirm ? `, ${r.amazon.affirm} paid with Affirm` : ""}` : ""}{r.more ? ", more to read next time" : ""}</span>}
         </div>
       )}
       {finder.error && <p className="text-bad text-sm">{finder.error}</p>}

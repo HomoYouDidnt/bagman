@@ -48,7 +48,8 @@ export async function POST(request: Request) {
     if (st?.receipts_on && st.email && Date.now() - last > 5.5 * 3600 * 1000) {
       const r = await syncReceipts(user.id, fetch, 40).catch(() => ({ error: "failed" }));
       receipts = "error" in r ? { error: r.error } : { found: r.found, matched: r.matched };
-    } else if (synced?.added) {
+    } else if (synced) {
+      // every sync: a charge that came in may be the one a waiting receipt or an Amazon box paid for
       receipts = { found: 0, matched: await matchReceipts(user.id).catch(() => 0) };
     }
   }
