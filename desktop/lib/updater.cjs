@@ -192,7 +192,7 @@ try {
   $updated = $true
   Say "updated to $ver; the last version is in $old"
   Say "swapped the folders"
-  Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf-before-*" | Where-Object { $_.FullName -ne $old } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf-before-*" | Where-Object { $_.Name -ne (Split-Path -Leaf $old) } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 } catch {
   Say "update to $ver failed: $_"
@@ -213,7 +213,10 @@ if ($updated) {
     $bad = Join-Path $parent "$leaf-failed-$ver"
     try {
       for ($i = 0; $i -lt 20; $i++) {
-        Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$app\\", [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
+        # Compared in 8.3 short form on both sides: the app's path may arrive short (C:\\Users\\RUNNER~1\\...) while
+        # Windows reports a process's path long, and a mismatch would leave the new version running and its folder locked.
+        $fso = $null; $appShort = $app; try { $fso = New-Object -ComObject Scripting.FileSystemObject; $appShort = $fso.GetFolder($app).ShortPath } catch {}
+        Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path; if (-not $p) { $false } else { try { if (-not $fso) { throw "no fso" }; $fso.GetFile($p).ShortPath.StartsWith("$appShort\\", [StringComparison]::OrdinalIgnoreCase) } catch { $p.StartsWith("$app\\", [StringComparison]::OrdinalIgnoreCase) } } } | Stop-Process -Force -ErrorAction SilentlyContinue
         try { if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }; Rename-Item -LiteralPath $app -NewName (Split-Path -Leaf $bad); break } catch { if ($i -eq 19) { throw }; Start-Sleep 1 }
       }
       try { Rename-Soon $old $leaf; Say 'put the last version back' } catch { Say "couldn't put the last version back: $_"; Rename-Soon $bad $leaf; Say 'kept the new version instead' }

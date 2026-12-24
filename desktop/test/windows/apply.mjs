@@ -41,6 +41,8 @@ const which = (path) => (existsSync(join(path, "which.txt")) ? readFileSync(join
 const holdOpen = (dir) => require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-Command", "Start-Sleep 70"], { cwd: dir, stdio: "ignore" });
 
 function run(name, { starts, badHash = false, hold = null }) {
+  // Windows' temp folder can come back as an 8.3 short name (C:\Users\RUNNER~1\...): kept that way here, since
+  // the script must work whichever form its paths arrive in (0.5.2's first run caught it deleting the kept folder).
   const root = mkdtempSync(join(tmpdir(), `bagman-apply-${name}-`));
   const app = join(root, "Bagman"), stage = join(root, "stage"), zip = join(root, "update.zip");
   const log = join(root, "update.log"), marker = join(root, "data", "updates", "started-9.9.9.ok");

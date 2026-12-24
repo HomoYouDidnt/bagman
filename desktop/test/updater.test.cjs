@@ -285,7 +285,15 @@ test("after the swap, the installer waits for the new version's started marker a
   assert.match(s, /if \(\$updated\) \{\s+\$up = \$false\s+for \(\$i = 0; \$i -lt 180 -and -not \$up; \$i\+\+\) \{ Start-Sleep 1; \$up = Test-Path -LiteralPath \$ok \}/);
   const back = s.slice(waits);
   assert.match(back, /Say "update to \$ver failed: the new version didn't start within 180 seconds/, "said the way outcome() reads it");
-  assert.match(back, /\$_\.Path\.StartsWith\("\$app\\", \[StringComparison\]::OrdinalIgnoreCase\) \} \| Stop-Process -Force/, "the new version's processes are closed, and only those");
+  // Only the new version's processes, matched in 8.3 short form on both sides (a short app path from %TEMP% and a long
+  // process path must still match; 0.5.2's first Windows run caught the long-vs-short mismatch), with the plain
+  // long-form match as the fallback.
+  assert.match(back, /\$appShort = \$fso\.GetFolder\(\$app\)\.ShortPath/, "the app's folder in short form");
+  assert.match(back, /\$fso\.GetFile\(\$p\)\.ShortPath\.StartsWith\("\$appShort\\", \[StringComparison\]::OrdinalIgnoreCase\)/, "each process's path in short form, under the app's folder only");
+  assert.match(back, /catch \{ \$p\.StartsWith\("\$app\\", \[StringComparison\]::OrdinalIgnoreCase\) \} \} \} \| Stop-Process -Force/, "the plain match as the fallback");
+  // The cleanup of older copies keeps this update's copy by name, not by full path (a short and a long form of one
+  // path differ as text, and the first Windows run deleted the copy it had just kept).
+  assert.match(s, /Where-Object \{ \$_\.Name -ne \(Split-Path -Leaf \$old\) \}/);
   assert.match(back, /Rename-Item -LiteralPath \$app -NewName \(Split-Path -Leaf \$bad\)[\s\S]*Rename-Soon \$old \$leaf[\s\S]*Start-Process -FilePath \(Join-Path \$app 'Bagman\.exe'\)/, "kept aside, the last version back, opened");
   assert.equal(u.outcome({ pending: { version: "0.6.0", from: "0.5.1" }, current: "0.5.1", logText: "t started 0.6.0\nt update to 0.6.0 failed: the new version didn't start within 180 seconds, so the last version was put back\n" }).reason, "the new version didn't start within 180 seconds, so the last version was put back");
   assert.throws(() => u.applyScript({ appDir: "C:\\A", zip: "z", sha256: sha, version: "0.6.0", pid: 1, logFile: "l" }), /marker/);
