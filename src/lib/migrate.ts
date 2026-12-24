@@ -1,10 +1,19 @@
 // Applies supabase/migrations/*.sql in name order, once each, recorded in public.schema_migrations.
 // Runs against Bagman's own built-in database (SUPABASE_DB_URL, set by the desktop app).
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import pg from "pg";
 
-export type MigrationResult = { configured: boolean; connected: boolean; applied: string[]; pending: string[]; total: number; error?: string };
+export type MigrationResult = { configured: boolean; connected: boolean; applied: string[]; pending: string[]; total: number; error?: string; held?: string[] };
+
+// Set only by the desktop app while it restores an older backup: the database is brought up to the backup's own
+// version first, the backup goes in, and the rest of the migrations run on the next start, on the restored rows.
+// Names outside the list are held back (held). Unset: every migration.
+function onlyList(): Set<string> | null {
+  const v = process.env.BAGMAN_MIGRATE_ONLY;
+  if (v === undefined) return null;
+  return new Set(v.split(",").map((s) => s.trim()).filter(Boolean));
+}
 
 // Projects set up before auto-migrations ran these by hand: a marker table means "already applied".
 const MARKERS: Record<string, string> = {
@@ -55,8 +64,10 @@ async function run(exec: Exec, files: string[], apply: boolean): Promise<Migrati
     for (const f of files) if (MARKERS[f] && (await exists(MARKERS[f]))) await exec(`insert into public.schema_migrations (name) values (${lit(f)}) on conflict do nothing`);
   }
   const done = new Set((await exec("select name from public.schema_migrations")).map((r) => r.name as string));
-  const pending = files.filter((f) => !done.has(f));
-  if (!apply) return { configured: true, connected: true, applied: [], pending, total: files.length };
+  const only = onlyList();
+  const pending = files.filter((f) => !done.has(f) && (!only || only.has(f)));
+  const held = only ? files.filter((f) => !done.has(f) && !only.has(f)) : [];
+  if (!apply) return { configured: true, connected: true, applied: [], pending, total: files.length, held };
 
   const applied: string[] = [];
   for (const f of pending) {
@@ -67,21 +78,44 @@ async function run(exec: Exec, files: string[], apply: boolean): Promise<Migrati
     } catch (e) {
       await exec("rollback").catch(() => {});
       console.error(`[bagman] migration ${f} failed`);
-      return { configured: true, connected: true, applied, pending: pending.filter((p) => !applied.includes(p)), total: files.length, error: explain(e) };
+      return { configured: true, connected: true, applied, pending: pending.filter((p) => !applied.includes(p)), total: files.length, error: explain(e), held };
     }
   }
-  return { configured: true, connected: true, applied, pending: [], total: files.length };
+  return { configured: true, connected: true, applied, pending: [], total: files.length, held };
 }
 
-export async function migrate({ apply = true }: { apply?: boolean } = {}): Promise<MigrationResult> {
+// At a start right after the computer wakes or boots, Postgres can take a while to answer: a connect that times out
+// or is refused is tried again a few times. A wrong password isn't.
+type ConnectOpts = { tries?: number; timeoutMs?: number; waitMs?: number };
+async function connect(url: string, { tries = 4, timeoutMs = 5000, waitMs = 2000 }: ConnectOpts = {}) {
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    const client = new pg.Client({ connectionString: url, ssl: false, connectionTimeoutMillis: timeoutMs });
+    try {
+      await client.connect();
+      return client;
+    } catch (e) {
+      last = e;
+      await client.end().catch(() => {});
+      if (/password authentication failed/i.test(e instanceof Error ? e.message : String(e))) break;
+      if (i < tries - 1) {
+        console.error(`[bagman] database didn't answer (try ${i + 1} of ${tries}); trying again`);
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+  }
+  throw last;
+}
+
+export async function migrate({ apply = true, retry }: { apply?: boolean; retry?: ConnectOpts } = {}): Promise<MigrationResult> {
   const files = await migrationFiles();
   const url = process.env.SUPABASE_DB_URL;
   if (!url) return { configured: false, connected: false, applied: [], pending: files, total: files.length };
   if (!isLocalDb(url)) return { configured: true, connected: false, applied: [], pending: files, total: files.length, error: "Bagman only uses its own database on this computer." };
   // Only the database on this computer: never TLS, never a remote host.
-  const client = new pg.Client({ connectionString: url, ssl: false, connectionTimeoutMillis: 5000 });
+  let client: pg.Client;
   try {
-    await client.connect();
+    client = await connect(url, retry);
   } catch (e) {
     return { configured: true, connected: false, applied: [], pending: files, total: files.length, error: explain(e) };
   }
@@ -95,4 +129,29 @@ export async function migrate({ apply = true }: { apply?: boolean } = {}): Promi
     await client.query("select pg_advisory_unlock(7277368)").catch(() => {});
     await client.end().catch(() => {});
   }
+}
+
+// Runs at every start of Bagman's server (instrumentation.ts) and leaves the result in the data folder, where the
+// desktop app reads it: a failed update of the database is said, not just logged. Plain words only; no keys.
+export const STATUS_FILE = "migrations.json";
+export async function migrateAndRecord({ retry }: { retry?: ConnectOpts } = {}): Promise<MigrationResult> {
+  const r = await migrate({ retry }).catch((e): MigrationResult => {
+    console.error("[bagman] migrations:", e instanceof Error ? e.message : e);
+    return { configured: true, connected: false, applied: [], pending: [], total: 0, error: "Bagman couldn't update its database. The log says why." };
+  });
+  if (r.applied.length) console.log(`[bagman] database updated: ${r.applied.join(", ")}`);
+  if (r.error) console.error(`[bagman] ${r.error}`);
+  const dir = process.env.BAGMAN_DATA_DIR;
+  if (dir) {
+    const ok = r.configured && r.connected && !r.error;
+    const body = JSON.stringify({ at: new Date().toISOString(), ok, applied: r.applied, pending: r.pending, held: r.held ?? [], error: r.error ?? null });
+    const file = join(dir, STATUS_FILE);
+    try {
+      await writeFile(`${file}.tmp`, body, { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+    } catch (e) {
+      console.error("[bagman] couldn't record the database update:", e instanceof Error ? e.message : e);
+    }
+  }
+  return r;
 }

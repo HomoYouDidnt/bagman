@@ -3,6 +3,7 @@
 // Charges you expect never fire: your repeat charges (same store, about the same amount), loan and card payments,
 // Affirm payments, transfers, and the categories and stores you exempt. No "@/" imports, so the test runs under node.
 import { affirmPieces, isAffirmPayment, isFixed, storeOf, type Fixed, type TAffirm } from "./taper.ts";
+import { say, type Tone } from "./tone.ts";
 
 /** Saved in user_metadata.bigAlert. since: the day it was turned on, so turning it on never flags old history. */
 export type BigSetting = {
@@ -114,22 +115,55 @@ const usd = (n: number, cents = true) => {
 };
 
 /** "Can your budget take it?": what's left this month after it (the number on Home), and the optional-spending
- * allowance when the taper is on. The charge is already in both, since the sync brought it in. */
-export function budgetLine(left: { left: number; perDay?: number | null; daysLeft?: number | null } | null | undefined, allowance?: { left: number | null } | null): string {
+ * allowance when the taper is on. The charge is already in both, since the sync brought it in. tone: Settings, Alerts. */
+export function budgetLine(left: { left: number; perDay?: number | null; daysLeft?: number | null } | null | undefined, allowance?: { left: number | null } | null, tone?: Tone | null): string {
   const parts: string[] = [];
   if (left && typeof left.left === "number") {
-    if (left.left < 0) parts.push(`That puts you ${usd(-left.left, false)} past what's left this month.`);
-    else parts.push(`Left this month after it: ${usd(left.left, false)}${left.daysLeft && left.perDay != null ? `, about ${usd(left.perDay, false)} a day` : ""}.`);
+    const over = usd(-left.left, false), rest = usd(left.left, false);
+    const perDay = left.daysLeft && left.perDay != null ? usd(left.perDay, false) : null;
+    if (left.left < 0) parts.push(say({
+      plain: `That puts you ${over} past what's left this month.`,
+      gentle: `That takes you ${over} past what's left this month. There's still time to make it up.`,
+      blunt: `You're now ${over} past what's left this month.`,
+    }, tone));
+    else parts.push(say({
+      plain: `Left this month after it: ${rest}${perDay ? `, about ${perDay} a day` : ""}.`,
+      gentle: `You still have ${rest} left this month after it${perDay ? `, about ${perDay} a day` : ""}.`,
+      blunt: `${rest} left this month after it.${perDay ? ` That's ${perDay} a day.` : ""}`,
+    }, tone));
   }
-  if (allowance && typeof allowance.left === "number")
-    parts.push(allowance.left < 0 ? `Your spending allowance is ${usd(-allowance.left, false)} over.` : `Spending allowance left: ${usd(allowance.left, false)}.`);
+  if (allowance && typeof allowance.left === "number") {
+    const n = usd(Math.abs(allowance.left), false);
+    parts.push(allowance.left < 0 ? say({
+      plain: `Your spending allowance is ${n} over.`,
+      gentle: `Your spending allowance is ${n} over, so go easy for a bit.`,
+      blunt: `Spending allowance: ${n} over.`,
+    }, tone) : say({
+      plain: `Spending allowance left: ${n}.`,
+      gentle: `You have ${n} of your spending allowance left.`,
+      blunt: `Spending allowance left: ${n}. Make it last.`,
+    }, tone));
+  }
   return parts.join(" ");
 }
 
-/** The notification for one charge. path opens Transactions on that store. */
-export function hitText(h: BigHit, s: BigSetting): { title: string; body: string; path: string } {
+/** The notification for one charge. path opens Transactions on that store. tone: Settings, Alerts. */
+export function hitText(h: BigHit, s: BigSetting, tone?: Tone | null): { title: string; body: string; path: string } {
   const title = `${usd(h.amount)} at ${h.name}${h.pending ? " (pending)" : ""}`;
-  const why = h.affirm ? `An Affirm buy over your ${usd(s.amount!, false)} flag.`
-    : h.why === "amount" ? `Over your ${usd(s.amount!, false)} flag.` : `About ${Math.round(h.amount / h.usual!)}x what you usually spend there (${usd(h.usual!)}).`;
+  const flag = h.why === "amount" || h.affirm ? usd(s.amount!, false) : "";
+  const times = h.usual ? `${Math.round(h.amount / h.usual)}x` : "", usual = h.usual ? usd(h.usual) : "";
+  const why = h.affirm ? say({
+    plain: `An Affirm buy over your ${flag} flag.`,
+    gentle: `Heads up: an Affirm buy over the ${flag} flag you set.`,
+    blunt: `An Affirm buy over your ${flag} flag. Paying later is still paying.`,
+  }, tone) : h.why === "amount" ? say({
+    plain: `Over your ${flag} flag.`,
+    gentle: `Heads up: this is over the ${flag} flag you set.`,
+    blunt: `Over your ${flag} flag. You set that line for a reason.`,
+  }, tone) : say({
+    plain: `About ${times} what you usually spend there (${usual}).`,
+    gentle: `That's about ${times} what you usually spend there (${usual}). Worth a second look.`,
+    blunt: `About ${times} your usual there (${usual}). Was that the plan?`,
+  }, tone);
   return { title, body: why, path: h.affirm ? "/calendar" : `/transactions?q=${encodeURIComponent(h.name)}` };
 }

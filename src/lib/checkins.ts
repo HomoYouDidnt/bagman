@@ -3,11 +3,17 @@
 import type { Left } from "./left-this-month.ts";
 import { AFTER } from "./freq.ts";
 import { wellOverUsual } from "./big-alert.ts";
+import { netSpend, netSpendBy } from "./spend-rule.ts";
 
 // "Left this month" as check-ins saved it before Dec 9, 2026: income-based, at the usual pace.
 type OldLeft = { income: number; due: number; spent: number; rest: number; left: number };
 
 export type CheckinTxn = { date: string; amount: number; merchant: string; category: string | null }; // spending only
+// Totals (this week, this month, by category, budgets) take refunds off, never below 0 in a month and category, the
+// same as the Spending page (money_by_month). Odd charges and new subscriptions read purchases only.
+const asRows = (xs: CheckinTxn[]) => xs.map((t) => ({ ...t, category_id: t.category ?? "Other" }));
+const netTotal = (xs: CheckinTxn[]) => netSpend(asRows(xs));
+const netByCat = (xs: CheckinTxn[]) => netSpendBy(asRows(xs), (t) => t.category_id);
 export type CheckinStream = { merchant_name: string; frequency: string; average_amount: number; last_amount: number | null; next_date: string | null; is_income: boolean };
 export type CheckinFacts = {
   unusual: { date: string; merchant: string; amount: number; usual: number; vs: "merchant" | "category" }[];
@@ -58,6 +64,7 @@ const same = (a: string, b: string) => a.toLowerCase().includes(b.toLowerCase())
 // Rows dated after today (Plaid dates in UTC) count as this week and this month, like every page.
 export function checkinFacts(o: {
   txns: CheckinTxn[]; streams: CheckinStream[];
+  refunds?: CheckinTxn[]; // money back on a spend category (negative amounts): taken off the totals only
   due: { name: string; date: string; amount: number; kind: string }[]; // what's still to pay, from the calendar (loadUpcoming): your changes, Affirm and planned money in
   cash: number | null; available?: number | null; spendable?: number | null; spendableIn?: string; income?: number | null; today: string;
   usualSpend?: number | null; budgets?: { category: string; amount: number }[]; prev?: CheckinFacts | null; move?: CheckinFacts["move"];
@@ -100,11 +107,12 @@ export function checkinFacts(o: {
     .sort((a, b) => a.date.localeCompare(b.date));
 
   const upcomingTotal = r2(upcoming.reduce((s, u) => s + u.amount, 0));
-  const sum = (xs: CheckinTxn[]) => r2(xs.reduce((s, t) => s + t.amount, 0));
-  const month = o.txns.filter((t) => t.date >= o.today.slice(0, 8) + "01");
-  const monthSpend = sum(month);
-  const byCat = new Map<string, number>();
-  for (const t of month) byCat.set(t.category ?? "Other", (byCat.get(t.category ?? "Other") ?? 0) + t.amount);
+  const firstOfMonth = o.today.slice(0, 8) + "01";
+  const month = o.txns.filter((t) => t.date >= firstOfMonth);
+  const refunds = o.refunds ?? [];
+  const monthAll = [...month, ...refunds.filter((t) => t.date >= firstOfMonth)];
+  const monthSpend = netTotal(monthAll);
+  const byCat = netByCat(monthAll);
   const bigCategories = [...byCat]
     .map(([category, amount]) => ({ category, amount: r2(amount), share: monthSpend ? amount / monthSpend : 0 }))
     .filter((c) => c.share >= 0.1 && c.amount >= 100)
@@ -112,7 +120,7 @@ export function checkinFacts(o: {
     .slice(0, 3);
   // Low cash: what you can spend (Safe to spend's cash, else checking available, else its balance) is under $100 or under the bills due in 10 days.
   const spendable = o.spendable ?? o.available ?? o.cash;
-  const weekSpend = sum(o.txns.filter((t) => t.date > weekAgo));
+  const weekSpend = netTotal([...o.txns, ...refunds].filter((t) => t.date > weekAgo));
   const review = reviewOf({ ...o, weekSpend, monthSpend, month, bills, newSubs, priceUps });
   return {
     unusual: unusual.slice(0, 5), newSubs, priceUps, upcoming, upcomingTotal, cash: o.cash,
@@ -133,7 +141,9 @@ function reviewOf(o: Parameters<typeof checkinFacts>[0] & {
   const subs = [...new Set(o.bills.map((s) => s.merchant_name))].sort();
   const prev = o.prev?.subs ? o.prev : null;
   const left = o.left ?? null;
-  const byCat = (c: string) => r2(o.month.filter((t) => (t.category ?? "Other") === c).reduce((s, t) => s + t.amount, 0));
+  const monthAll = [...o.month, ...(o.refunds ?? []).filter((t) => t.date >= o.today.slice(0, 8) + "01")];
+  const spentIn = netByCat(monthAll);
+  const byCat = (c: string) => spentIn.get(c) ?? 0;
   const budgets = (o.budgets ?? []).filter((b) => b.amount > 0).map((b) => ({ category: b.category, budget: b.amount, spent: byCat(b.category) }));
 
   const tips: Tip[] = [];

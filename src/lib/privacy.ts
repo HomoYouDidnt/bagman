@@ -198,12 +198,16 @@ export function spendSummary(rows: Row[], names: Names, top = 15) {
     const m = month(r.date)!;
     const e = months.get(m) ?? { spent: 0, income: 0, n: 0, cats: new Map() };
     months.set(m, e);
+    // A refund (money back on a spend category) takes its category down for the month, never below 0 (the Spending
+    // page's rule, migration 0050); it isn't a purchase or a merchant's spending.
     if (r.spend) {
-      e.spent += r.amount;
-      e.n++;
       tally(e.cats, r.category ?? "Other", r.amount);
-      addTo(merchants, r);
+      if (r.amount > 0) { e.n++; addTo(merchants, r); }
     } else if (r.income) e.income += -r.amount;
+  }
+  for (const e of months.values()) {
+    for (const [k, v] of e.cats) if (v <= 0) e.cats.delete(k);
+    e.spent = [...e.cats.values()].reduce((s, v) => s + v, 0);
   }
   return {
     months: [...months].sort((a, b) => a[0].localeCompare(b[0])).map(([m, e]) => ({ month: m, spent: roundMoney(e.spent), received: roundMoney(e.income), purchases: e.n, by_category: rounded(e.cats) })),

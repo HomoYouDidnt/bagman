@@ -420,8 +420,6 @@ function Panel(props: {
 // Shown in place of the chat when the picked model isn't ready, and on Connect your AI: its steps with copyable commands,
 // a button that opens Terminal with them typed in, and a re-check that keeps looking for a few minutes.
 export function SetupCard({ p, recheck, auto }: { p: Provider; recheck: () => Promise<Provider[]>; auto?: boolean }) {
-  // Hosted, and their computer has gone offline: the command to reconnect is on Connect your AI.
-  if (p.helper) return <section className="rounded-2xl border border-line p-4 space-y-3"><p className="text-sm">{p.reason}</p><Link href="/connect-ai" className="btn !py-2 text-sm inline-block">Connect your AI</Link></section>;
   if (p.id !== "openrouter") return <CliSetup p={p} recheck={recheck} auto={auto} />;
   // OpenRouter has nothing to install: its whole setup is one sign-in, and the Connect your AI page has every other way.
   return (

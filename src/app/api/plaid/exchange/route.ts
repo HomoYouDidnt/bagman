@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { sameAccounts } from "@/lib/links";
+import { sameAccounts, sharedAccounts } from "@/lib/links";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { plaidError } from "@/lib/plaid";
 import { plaidCountries } from "@/lib/providers";
@@ -15,14 +15,25 @@ export async function POST(request: Request) {
   const { public_token } = (await bodyP) as { public_token?: unknown };
   if (typeof public_token !== "string") return NextResponse.json({ error: "public_token required" }, { status: 400 });
 
-  // Already linked: the same bank and the same accounts. Not exchanged, so no second copy is saved.
+  // Already linked: the same bank, and any account picked is already in a connection to it. Not exchanged, so no
+  // second copy of that account is saved (a relink with one more account picked would copy the ones already there).
   const body = (await bodyP) as { institution_id?: unknown; accounts?: unknown };
   if (typeof body.institution_id === "string" && Array.isArray(body.accounts)) {
-    const next = body.accounts.filter((a): a is { mask: string | null; type: string | null } => !!a && typeof a === "object").map((a) => ({ mask: typeof a.mask === "string" ? a.mask : null, type: typeof a.type === "string" ? a.type : null }));
+    const str = (v: unknown) => (typeof v === "string" ? v : null);
+    const next = body.accounts.filter((a): a is Record<string, unknown> => !!a && typeof a === "object").map((a) => ({ mask: str(a.mask), type: str(a.type), subtype: str(a.subtype) }));
     const db = createAdminClient();
-    const { data: items } = await db.from("plaid_items").select("id, institution_name, accounts(mask, type)").eq("user_id", user.id).eq("institution_id", body.institution_id);
-    const dup = (items ?? []).find((i) => sameAccounts(next, (i.accounts ?? []) as { mask: string | null; type: string | null }[]));
-    if (dup) return NextResponse.json({ error: `${dup.institution_name ?? "That bank"} is already linked with these accounts, so nothing new was added. To sign in to it again, use Reconnect on the Accounts page.` }, { status: 409 });
+    const { data: items } = await db.from("plaid_items").select("id, institution_name, accounts(mask, type, subtype)").eq("user_id", user.id).eq("institution_id", body.institution_id);
+    type A = { mask: string | null; type: string | null; subtype: string | null };
+    const dup = (items ?? []).find((i) => sameAccounts(next, (i.accounts ?? []) as A[]));
+    if (dup) {
+      const shared = sharedAccounts(next, (dup.accounts ?? []) as A[]);
+      const bank = dup.institution_name ?? "That bank";
+      const more = shared.length < next.filter((a) => a.mask).length;
+      return NextResponse.json({
+        error: `${bank} is already linked with ${shared.length === 1 ? `the account ending ${shared[0].mask}` : "these accounts"}, so nothing was added. Linking it again would count ${shared.length === 1 ? "it" : "them"} twice.${more ? " The other accounts you picked weren't added either." : ""} To sign in to it again, use Reconnect on the Accounts page.`,
+        reconnect: dup.id,
+      }, { status: 409 });
+    }
   }
 
   try {

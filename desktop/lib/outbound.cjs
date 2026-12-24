@@ -1,5 +1,7 @@
 // Which outside hosts Bagman may talk to. Everything else is refused and written to the log.
-// Plaid (bank data, merchant logos, Plaid Link) and OpenRouter (only used once you connect it) are allowed.
+// Allowed: Plaid (bank data, merchant logos, Plaid Link), OpenRouter (only used once you connect it) and Google's
+// Gmail hosts (only used once you connect Gmail). The update check's GitHub hosts are separate: lib/updater.cjs
+// allows only those, for the app itself, never for its pages or server.
 // This computer and your home network are always allowed (local AI, the app's own servers).
 // Add more in settings.json as "allowHosts": ["example.com"], or BAGMAN_ALLOW_HOSTS=a.com,b.com.
 const net = require("node:net");

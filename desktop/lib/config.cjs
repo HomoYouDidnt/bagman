@@ -3,7 +3,8 @@
 //   secrets.bin    this install's keys, locked to your Windows sign-in (Electron safeStorage), or secrets.json if
 //                  the computer can't lock them; either way readable by your account only
 const { randomBytes } = require("node:crypto");
-const { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } = require("node:fs");
+const fs = require("node:fs");
+const { existsSync, readFileSync, renameSync, mkdirSync } = fs;
 const { join } = require("node:path");
 
 const DEFAULTS = {
@@ -15,15 +16,27 @@ const DEFAULTS = {
   bigAlerts: [], // big purchases shown (lib/tick.cjs newBigAlerts), kept 10 days
   lastTick: null,
   lastBackup: null,
-  allowHosts: [], // outside hosts allowed besides Plaid and OpenRouter (see lib/outbound.cjs)
+  backupFailingSince: null, // first failed backup since the last one that worked (lib/backup.cjs backupOverdue)
+  pruneHeld: null, // which older backups were kept back from pruning, so that's said once (lib/backup.cjs)
+  allowHosts: [], // outside hosts allowed besides Plaid, OpenRouter and Gmail (see lib/outbound.cjs)
   updates: true, // look for a newer signed release on GitHub twice a day (lib/updater.cjs); off in the tray
   lastUpdateCheck: null,
 };
 
-function atomicWrite(path, data) {
-  writeFileSync(`${path}.tmp`, data, { mode: 0o600 });
-  renameSync(`${path}.tmp`, path);
+// Written in full and flushed to the disk before it takes the real name, so a power cut leaves the old file or the
+// new one, never a half-written one.
+function durableWrite(path, data, mode = 0o600) {
+  const tmp = `${path}.tmp`;
+  const fd = fs.openSync(tmp, "w", mode);
+  try {
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  renameSync(tmp, path);
 }
+const atomicWrite = (path, data) => durableWrite(path, data);
 
 function loadSettings(dir) {
   const p = join(dir, "settings.json");
@@ -55,14 +68,33 @@ function loginDefault(s) {
 
 const secret = (n = 32) => randomBytes(n).toString("base64url");
 
+// Why the keys couldn't be read, in words for the start page. Never says anything that's in the file: a JSON error
+// quotes part of what it read, so the original error is dropped, not passed on.
+function keysError(code, message) {
+  const e = new Error(message);
+  e.code = code;
+  return e;
+}
+const LOCKED =
+  "Bagman couldn't unlock its keys file (secrets.bin). Windows locks it to the account that set Bagman up, so this happens after a Windows reset, or when the data folder came from another account or PC. Bagman changed nothing. Sign in to Windows as that account and choose Try again. If that account is gone, your backups can still come back: move the db folder and secrets.bin out of Bagman's data folder, open Bagman, then choose Restore a backup in the tray menu.";
+const MISSING =
+  "Bagman's keys file (secrets.bin) is missing, but your database is still here, and new keys can't open it. Bagman changed nothing. If you have a copy of the data folder, put secrets.bin back and choose Try again. Otherwise move the db folder out of Bagman's data folder, open Bagman, then choose Restore a backup in the tray menu.";
+
 // crypt: { available: boolean, encrypt(text) -> Buffer, decrypt(Buffer) -> text }
+// New keys are made only when there's no database yet: a new database password can't open one that exists.
 function loadSecrets(dir, crypt) {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "secrets.bin");
   const plain = join(dir, "secrets.json");
   let s = null;
-  if (existsSync(bin) && crypt?.available) s = JSON.parse(crypt.decrypt(readFileSync(bin)));
-  else if (existsSync(plain)) s = JSON.parse(readFileSync(plain, "utf8"));
+  try {
+    if (existsSync(bin) && crypt?.available) s = JSON.parse(crypt.decrypt(readFileSync(bin)));
+    else if (existsSync(plain)) s = JSON.parse(readFileSync(plain, "utf8"));
+  } catch {
+    throw keysError("SECRETS_LOCKED", LOCKED);
+  }
+  if (s && (typeof s !== "object" || typeof s.dbPassword !== "string")) throw keysError("SECRETS_LOCKED", LOCKED);
+  if (!s && existsSync(join(dir, "db", "PG_VERSION"))) throw keysError(existsSync(bin) ? "SECRETS_LOCKED" : "SECRETS_MISSING", existsSync(bin) ? LOCKED : MISSING);
   if (!s) {
     s = { jwtSecret: secret(48), dbPassword: secret(24), authenticatorPassword: secret(24) };
     saveSecrets(dir, crypt, s);
@@ -92,7 +124,7 @@ function parseEnvFile(path) {
 }
 
 // Keys the desktop sets itself; a value for one of these in .env.local is ignored.
-const DESKTOP_OWNED = /^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_DB_URL|SUPABASE_DB_PASSWORD|BAGMAN_DATA_DIR|BAGMAN_DESKTOP_KEY|BAGMAN_VAULT_KEY|PORT|HOSTNAME|NODE_ENV)$/;
+const DESKTOP_OWNED = /^(NEXT_PUBLIC_SUPABASE_URL|NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_DB_URL|SUPABASE_DB_PASSWORD|BAGMAN_DATA_DIR|BAGMAN_DESKTOP_KEY|BAGMAN_VAULT_KEY|BAGMAN_MIGRATE_ONLY|PORT|HOSTNAME|NODE_ENV)$/;
 const userEnv = (dir) => Object.fromEntries(Object.entries(parseEnvFile(join(dir, ".env.local"))).filter(([k]) => !DESKTOP_OWNED.test(k)));
 
-module.exports = { DEFAULTS, loadSettings, loginDefault, saveSettings, loadSecrets, saveSecrets, parseEnvFile, userEnv, DESKTOP_OWNED };
+module.exports = { DEFAULTS, durableWrite, loadSettings, loginDefault, saveSettings, loadSecrets, saveSecrets, parseEnvFile, userEnv, DESKTOP_OWNED };

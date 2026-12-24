@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CARDS, currentEarn, earnsRewards, ownedCards, rank, withReferrals, yearlySpend } from "@/lib/cards";
 import type { Band } from "@/lib/credit";
-import { expandSplits, isSpend, TXN_SELECT, type Txn } from "@/lib/data";
+import { expandSplits, isSpend, isSpendRow, TXN_SELECT, type Txn } from "@/lib/data";
 import { ymd } from "@/lib/format";
 
 export const REFERRALS_FILE = "src/data/card-referrals.json";
@@ -37,12 +37,13 @@ export async function cardMatches(supabase: SupabaseClient, userId: string, band
     yearOfTxns(supabase, userId, since),
     supabase.from("accounts").select("name, official_name, custom_name, mask").eq("type", "credit").eq("user_id", userId),
   ]);
-  const spendTx = expandSplits(txns).filter((t) => isSpend(t) && earnsRewards({ key: t.category?.key, plaid: t.plaid_category, name: t.name }));
+  // Purchases less refunds in the same bucket (yearlySpend floors each at 0), as the Spending page counts them.
+  const spendTx = expandSplits(txns).filter((t) => isSpendRow(t) && earnsRewards({ key: t.category?.key, plaid: t.plaid_category, name: t.name }));
   const spend = yearlySpend(spendTx.map((t) => ({ date: t.date, amount: t.amount, key: t.category?.key })));
   const cards = withReferrals(CARDS, referralLinks());
   const owned = ownedCards(accts ?? [], cards);
   const fits = rank(cards.filter((c) => !owned.includes(c)), spend, "yearOne", band);
-  return { spend, total: Object.values(spend).reduce((a, b) => a + b, 0), hasHistory: spendTx.length > 0, owned, ownedEarn: currentEarn(owned, spend), creditAccounts: (accts ?? []).length, fits,
+  return { spend, total: Object.values(spend).reduce((a, b) => a + b, 0), hasHistory: spendTx.some(isSpend), owned, ownedEarn: currentEarn(owned, spend), creditAccounts: (accts ?? []).length, fits,
     // Each linked card account and the catalogue card it is, when Bagman knows it.
     mine: (accts ?? []).map((a) => ({ name: a.custom_name || a.name, mask: a.mask as string | null, card: ownedCards([a], cards)[0] ?? null })) };
 }

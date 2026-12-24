@@ -60,6 +60,10 @@ assert.equal(ebAccount({ uid: "u3", cash_account_type: "SVGS" }, [], "ING").subt
 assert.equal(basiqTxn({ id: "1", account: "a", postDate: "2026-10-02T00:00:00Z", amount: "-45.10", status: "posted", description: "WOOLWORTHS" })!.amount, 45.1);
 assert.equal(basiqTxn({ id: "2", account: "a", postDate: "2026-10-02", amount: "100.00", status: "posted" })!.amount, -100);
 assert.equal(basiqTxn({ id: "3", account: "a", postDate: null, amount: "-1", status: "pending" }), null);
+// Made Nov 30, posted Dec 2: November's, on both feeds. The id with no bank id still uses the booking day.
+assert.equal(basiqTxn({ id: "4", account: "a", postDate: "2026-12-02", transactionDate: "2026-11-30T10:00:00Z", amount: "-9", status: "posted" })!.date, "2026-11-30");
+const late = ebTxn({ booking_date: "2026-12-02", transaction_date: "2026-11-30", transaction_amount: { amount: "9" }, credit_debit_indicator: "DBIT", status: "BOOK", note: "x" }, "u1")!;
+assert.deepEqual([late.date, late.plaid_transaction_id], ["2026-11-30", "enablebanking:u1:2026-12-02|9|x"]);
 assert.deepEqual([basiqAccount({ id: "x", class: { type: "credit-card" }, balance: "-90.00" }).type, basiqAccount({ id: "x", class: { type: "credit-card" }, balance: "-90.00" }).current_balance], ["credit", 90]);
 assert.equal(basiqAccount({ id: "y", class: { type: "transaction" }, balance: "5" }).subtype, "checking");
 {

@@ -47,19 +47,13 @@ export const withAccountNames = (txns: Txn[]) => txns.map((t) => (t.account ? { 
 
 export { displayName } from "@/lib/format";
 
-// What counts as spending: a spend category, not ignored, from an included account. No category: money out is
-// spend ("Other"), money in is income. Transfers, card payments and loan payments (kind "transfer", migration 0022)
-// are neither. money_rows and txn_totals (migrations 0015, 0038) are the same rule in SQL; change both together.
+// What counts as spending (spend-rule.ts has the rule): isSpend is a purchase, isRefund money back on a spend category,
+// and netSpend / netSpendBy add both up with refunds taken off, never below 0 in a month and category, as
+// money_by_month does in SQL (migration 0050). Totals use those; lists of charges use isSpend.
 // A row dated after the user's today counts in the period of its own date, here and in SQL (Plaid dates in UTC).
-// ponytail: money in on a spend category (refunds, loan credits) is skipped, not netted; net refunds when a refund flag exists.
-// A loan account's own rows (the payment arriving, its principal and interest split) are the loan's record, not money
-// in or out: the cash moved on the account that paid, where it's a loan payment (migration 0038, same rule in SQL).
-const kindOf = (t: Txn) => t.category?.kind ?? (t.amount > 0 ? "spend" : "income");
 // An account you switched off counts nowhere: every read also asks the database for tracked rows only (migration 0048,
-// guarded by tracked-reads.test.ts); this check is the same rule for rows already in hand.
-const counts = (t: Txn) => !t.ignored && t.account?.included !== false && t.account?.type !== "loan";
-export const isSpend = (t: Txn) => counts(t) && kindOf(t) === "spend" && t.amount > 0;
-export const isIncome = (t: Txn) => counts(t) && kindOf(t) === "income";
+// guarded by tracked-reads.test.ts); the rule checks it again for rows already in hand.
+export { isIncome, isRefund, isSpend, isSpendRow, netSpend, netSpendBy } from "@/lib/spend-rule";
 
 // money() and friends on the server read the signed-in user's currency and locale from this per-request box.
 const fmtBox = cache((): { f: Fmt } => ({ f: US_FMT }));

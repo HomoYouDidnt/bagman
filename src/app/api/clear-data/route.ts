@@ -9,7 +9,7 @@ import { createClient } from "@/utils/supabase/server";
 // at Plaid first, then deleted (accounts, transactions, bills and holdings cascade). Sign-in, profile answers, categories,
 // the AI connection stay, so they can link again or use a test bank straight away. The Gmail reader is signed out at
 // Google too, or it would read the same Affirm plans back in.
-const TABLES = ["accounts", "transactions", "recurring", "planned", "budgets", "rules", "plans", "checkins", "chat_threads", "bookmarks", "affirm_plans", "affirm_events"];
+const TABLES = ["accounts", "transactions", "recurring", "planned", "budgets", "rules", "plans", "checkins", "chat_threads", "bookmarks", "affirm_plans", "affirm_events", "funds"];
 
 export async function POST(request: Request) {
   const { data: { user } } = await (await createClient()).auth.getUser();

@@ -1,7 +1,7 @@
 {
   "name": "bagman-desktop",
   "productName": "Bagman",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Bagman, the private money app, as a desktop app",
   "main": "main.cjs",
@@ -62,6 +62,10 @@
       {
         "from": "../LICENSE",
         "to": "LICENSE.txt"
+      },
+      {
+        "from": "../src/fonts/OFL.txt",
+        "to": "licenses/Figtree-OFL.txt"
       }
     ],
     "win": {

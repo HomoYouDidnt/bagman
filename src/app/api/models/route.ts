@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   if (!user) return new Response("Not signed in", { status: 401 });
   const providers = await providersFor(user.id, fresh);
   return NextResponse.json({
-    providers: providers.map(({ id, label, model, models, ready, reason, howTo, found, action, helper }) => ({ id, label, model, models, ready, reason, howTo, found, action, helper })),
+    providers: providers.map(({ id, label, model, models, ready, reason, howTo, found, action }) => ({ id, label, model, models, ready, reason, howTo, found, action })),
     choice: savedChoice(user) ?? { provider: providers.find((p) => p.ready)?.id ?? "openrouter", model: null },
   });
 }

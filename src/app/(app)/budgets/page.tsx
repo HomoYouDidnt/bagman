@@ -4,6 +4,10 @@ import { BudgetEditor, type BudgetCat } from "@/components/BudgetEditor";
 import { EmptyBank } from "@/components/EmptyBank";
 import { TaperCard } from "@/components/TaperCard";
 import { BigAlertCard } from "@/components/BigAlertCard";
+import { ToneCard } from "@/components/ToneCard";
+import { movedThisMonth } from "@/lib/funds";
+import { loadFunds } from "@/lib/funds-load";
+import { toneOf } from "@/lib/tone";
 import { budgetContext, median, monthList, suggest, type MonthSpend } from "@/lib/budget";
 import { categories, getUser, moneyByMonth, sumOf, today, typicalMonthly } from "@/lib/data";
 import { monthStart, ymd } from "@/lib/format";
@@ -22,19 +26,22 @@ export default async function Budgets({ searchParams }: { searchParams: Promise<
   const thisMonth = ymd(monthStart(now)).slice(0, 7);
   const lastMonth = ymd(monthStart(now, -1)).slice(0, 7);
   const taperSetting = (user!.user_metadata?.taper ?? null) as TaperSetting | null;
-  const [txns, cats, saved, typical, taperView, taperCats] = await Promise.all([
+  const [txns, cats, saved, typical, taperView, taperCats, funds] = await Promise.all([
     moneyByMonth(supabase, ymd(monthStart(now, -Math.max(3, now.getUTCMonth())))), // own rows, totalled in SQL: 3 months, or back to January
     categories(),
     supabase.from("budgets").select("category_id, amount"),
     typicalMonthly(supabase, user!.id, ymd(now)),
     loadTaper(supabase, user!.id, taperSetting, ymd(now)),
     supabase.from("categories").select("id, key, kind, label, essential").eq("kind", "spend").order("label"),
+    loadFunds(supabase, user!.id), // so "saved so far" can go toward one
   ]);
   const taper = (<>
-    <TaperCard view={taperView} setting={taperSetting} today={ymd(now)}
+    <TaperCard view={taperView} setting={taperSetting} today={ymd(now)} tone={toneOf(user!.user_metadata?.tone)}
+      funds={funds.views} moved={movedThisMonth(funds.funds, ymd(now).slice(0, 7))}
       cats={((taperCats.data ?? []) as { id: string; key: string; kind: string; label: string; essential: boolean | null }[])
         .map((c) => ({ id: c.id, label: c.label, essential: categoryEssential(c, taperSetting?.essential ?? {}) }))} />
     <BigAlertCard />
+    <ToneCard />
   </>);
 
   const threeMonthsAgo = ymd(monthStart(now, -3)).slice(0, 7);

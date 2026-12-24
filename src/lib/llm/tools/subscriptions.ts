@@ -1,7 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { allRows } from "@/lib/data";
+import { allRows, today as userToday } from "@/lib/data";
+import { ymd } from "@/lib/format";
 import type { Tool } from "@/lib/llm/shared";
 import { isStale } from "@/lib/recurring-find";
 import { cancelPrompt, cancelUrl, categoryOf, negotiable, negotiatePrompt, subscriptionAlerts, type Charge, type Stream } from "@/lib/subscriptions";
@@ -15,7 +16,7 @@ export async function loadStreams(supabase: SupabaseClient, userId: string) {
     allRows<Charge>((a, b) => supabase.from("transactions").select("merchant_name, name, amount, date, plaid_category").eq("user_id", userId).eq("tracked", true).gt("amount", 0).gte("date", since).order("id").range(a, b)),
   ]);
   // A stream that stopped is an old copy, not a second subscription.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ymd(await userToday());
   const streams = ((r ?? []) as (Stream & { last_date: string | null; vouched?: boolean })[]).filter((s) => !isStale(s.last_date, s.frequency ?? "", today, s.vouched));
   return { streams: streams as Stream[], txns: t };
 }

@@ -1,7 +1,6 @@
 import { userTz } from "@/lib/data";
 import { todayIn } from "@/lib/format";
 import { mintAgentToken } from "@/lib/llm/agent-auth";
-import { runViaHelper } from "@/lib/llm/helper";
 import { runCodex, runGemini, runOpencode } from "@/lib/llm/cli-snapshot";
 import { mcpConfigFile, runClaudeCode } from "@/lib/llm/claude-code";
 import { aiMode, chatProvider, levelOf, maskMessages, namesFor, SUMMARY_NOTE, unmaskStream } from "@/lib/llm/gate";
@@ -81,8 +80,7 @@ export async function POST(request: Request) {
       const swap = names ? unmaskStream(names, write) : null;
       const emit = swap ? swap.push : write;
       try {
-        if (provider.helper) await runViaHelper({ userId: user.id, provider: provider.id, model: provider.use, system: fullSystem, tools, messages: sent, emit, signal });
-        else if (provider.id === "claude") {
+        if (provider.id === "claude") {
           const mcpFile = mcpConfigFile(user.id, await mintAgentToken(user), baseUrl);
           await runClaudeCode({ messages: sent, mcpFile, system: fullSystem, emit, signal, model: provider.use });
         } else if (provider.id === "codex") await runCodex({ system: fullSystem, tools, messages: sent, emit, signal });

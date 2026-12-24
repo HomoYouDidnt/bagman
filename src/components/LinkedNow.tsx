@@ -1,7 +1,7 @@
 import { Merchant } from "@/components/Merchant";
 import { RemoveCopy } from "@/components/PlaidButtons";
 import { RemoveTest } from "@/components/ClearTestData";
-import { duplicateItems } from "@/lib/links";
+import { duplicateItems, sharedAccounts, wholeCopy } from "@/lib/links";
 import { fmtFor, fmtWith } from "@/lib/format";
 import { historyPending } from "@/lib/sync";
 import { createAdminClient } from "@/utils/supabase/admin";
@@ -19,7 +19,7 @@ export async function LinkedNow({ userId, profile }: { userId: string; profile?:
   const db = createAdminClient();
   const [{ data: items }, { data: accts }] = await Promise.all([
     db.from("plaid_items").select("id, institution_id, institution_name, institution_logo, institution_color, provider, status, last_synced_at, created_at, access_token").eq("user_id", userId).order("created_at"),
-    db.from("accounts").select("id, item_id, name, custom_name, mask, type, current_balance, manual").eq("user_id", userId).order("name"),
+    db.from("accounts").select("id, item_id, name, custom_name, mask, type, subtype, current_balance, manual").eq("user_id", userId).order("name"),
   ]);
   const money = fmtWith(fmtFor(profile)).money0;
   const pending = new Set(historyPending());
@@ -30,7 +30,18 @@ export async function LinkedNow({ userId, profile }: { userId: string; profile?:
     accounts: (accts ?? []).filter((a) => a.item_id === i.id && !a.manual),
   }));
   const manual = (accts ?? []).filter((a) => a.manual);
-  const copies = duplicateItems(conns.map((c) => ({ id: c.id, institution_id: c.institution_id, created_at: c.created_at, accounts: c.accounts.map((a) => ({ mask: a.mask as string | null, type: a.type as string | null })) })));
+  const acctsOf = (c: (typeof conns)[number]) => c.accounts.map((a) => ({ mask: a.mask as string | null, type: a.type as string | null, subtype: a.subtype as string | null }));
+  const copies = duplicateItems(conns.map((c) => ({ id: c.id, institution_id: c.institution_id, created_at: c.created_at, accounts: acctsOf(c) })));
+  // A copy with an account the other connection doesn't have (linked again with one more picked): only the shared
+  // accounts show twice, and removing the copy also takes the extra one.
+  const ends = (xs: { mask: string | null }[]) => xs.map((a) => `··${a.mask}`).join(", ");
+  const overlap = (c: (typeof conns)[number]) => {
+    const first = conns.find((x) => x.id === copies.get(c.id));
+    const mine = acctsOf(c);
+    if (!first || wholeCopy(mine, acctsOf(first))) return null;
+    const shared = sharedAccounts(mine, acctsOf(first));
+    return { shared: ends(shared), only: ends(mine.filter((a) => !shared.includes(a))), n: shared.length };
+  };
   if (!conns.length && !manual.length)
     return <section className="card p-5 text-sm text-muted">Nothing linked yet. Pick a way to add an account below.</section>;
   const label = (a: { custom_name: string | null; name: string; mask: string | null }) => `${a.custom_name || a.name}${a.mask ? ` ··${a.mask}` : ""}`;
@@ -51,12 +62,17 @@ export async function LinkedNow({ userId, profile }: { userId: string; profile?:
                   {c.test ? "Test bank, not real money" : c.broken ? "Needs you to sign in again" : ago(c.synced)}
                 </span>
               </div>
-              {copies.has(c.id) && (
-                <div className="space-y-1.5 py-1">
-                  <p className="text-sm text-bad">Linked twice: these are the same accounts as the {c.name} above, so every transaction shows twice.</p>
-                  <RemoveCopy itemId={c.id} name={c.name} />
-                </div>
-              )}
+              {copies.has(c.id) && (() => {
+                const o = overlap(c);
+                return (
+                  <div className="space-y-1.5 py-1">
+                    <p className="text-sm text-bad">{o
+                      ? `Linked twice: ${o.shared} ${o.n === 1 ? "is" : "are"} also in the ${c.name} above, so ${o.n === 1 ? "its" : "their"} transactions show twice.`
+                      : `Linked twice: these are the same accounts as the ${c.name} above, so every transaction shows twice.`}</p>
+                    <RemoveCopy itemId={c.id} name={c.name} alsoRemoves={o?.only || undefined} />
+                  </div>
+                );
+              })()}
               {pending.has(c.id) && <p className="text-sm text-muted">Older history is still coming in from the bank. Bagman checks again every 10 minutes.</p>}
               <ul className="text-sm text-muted">
                 {c.accounts.map((a) => (

@@ -4,23 +4,31 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { localAddressError } from "./local-address.ts";
 import { modelsFor, type ModelOption, type ProviderId } from "./models.ts";
 
 export type { ProviderId };
 export type HowTo = { text: string; href?: string; command?: string };
 /** model: what the panel shows (the local model's id). models: what the user can pick besides the default. */
 /** found: what this computer has, in plain words, for the Connect your AI screen. action: the button that fixes it. */
-export type ProviderInfo = { id: ProviderId; label: string; model: string | null; models: ModelOption[]; ready: boolean; reason?: string; howTo?: HowTo[]; found?: string; action?: string; helper?: boolean };
+export type ProviderInfo = { id: ProviderId; label: string; model: string | null; models: ModelOption[]; ready: boolean; reason?: string; howTo?: HowTo[]; found?: string; action?: string };
 export type Env = Record<string, string | undefined>;
 export type CliState = {
   claude: { installed: boolean; loggedIn: boolean; plan?: string };
   codex: { installed: boolean; loggedIn: boolean };
   gemini: { installed: boolean };
   opencode: { installed: boolean; models: string[] };
-  local: { reachable: boolean; models: string[] };
+  local: { reachable: boolean; models: string[]; refused?: string };
 };
 
-export const localBase = (env: Env = process.env) => env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1";
+// The local model's address. It sees full bank details, so one off this computer and your home network is refused
+// here, whatever wrote it (the setup page refuses it too), and nothing is sent to it.
+export const localBase = (env: Env = process.env) => {
+  const v = env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1";
+  const err = localAddressError(v);
+  if (err) throw new Error(`LOCAL_LLM_BASE_URL: ${err}`);
+  return v;
+};
 
 // Pure: turn what's installed/signed in into readiness plus the exact next steps.
 export function configured(env: Env, s: CliState): ProviderInfo[] {
@@ -55,7 +63,7 @@ export function configured(env: Env, s: CliState): ProviderInfo[] {
     },
     {
       id: "local", label: "Local model", model: localModel, ready: s.local.reachable && !!localModel,
-      reason: !s.local.reachable ? "Ollama or LM Studio isn't running" : !localModel ? "No local model installed" : undefined,
+      reason: s.local.refused ? "Its address isn't on this computer or your home network, so Bagman sends it nothing. Change it in Setup" : (!s.local.reachable ? "Ollama or LM Studio isn't running" : !localModel ? "No local model installed" : undefined),
       howTo: !s.local.reachable
         ? [{ text: "Install Ollama", href: "https://ollama.com/download" }, { text: "Download a model", command: "ollama pull llama3.1" }]
         : !localModel ? [{ text: "Download a model (a few GB), then reload", command: "ollama pull llama3.1" }] : undefined,
@@ -66,7 +74,7 @@ export function configured(env: Env, s: CliState): ProviderInfo[] {
     codex: !s.codex.installed ? { found: "Not on this computer", action: "Install" } : !s.codex.loggedIn ? { found: "Installed, not signed in", action: "Sign in" } : { found: "Installed and signed in" },
     gemini: s.gemini.installed ? { found: "Installed" } : { found: "Not on this computer", action: "Install" },
     opencode: !s.opencode.installed ? { found: "Not on this computer", action: "Install" } : !s.opencode.models.length ? { found: "Installed, no models yet", action: "Add a model" } : { found: `Installed, ${s.opencode.models.length} models` },
-    local: !s.local.reachable ? { found: "Ollama or LM Studio isn't running", action: "Set up" } : !localModel ? { found: "Running, no model downloaded", action: "Download a model" } : { found: `Running ${localModel}` },
+    local: s.local.refused ? { found: "Its address isn't on this computer or your network", action: "Set up" } : !s.local.reachable ? { found: "Ollama or LM Studio isn't running", action: "Set up" } : !localModel ? { found: "Running, no model downloaded", action: "Download a model" } : { found: `Running ${localModel}` },
   };
   return list.map((p) => ({ ...p, ...status[p.id], models: modelsFor(p.id, p.id === "opencode" ? s.opencode.models : s.local.models) }));
 }
@@ -115,9 +123,15 @@ const run = (bin: string, args: string[], env = cleanEnv()) =>
     ),
   );
 
-export async function probeLocal(env: Env = process.env) {
+export async function probeLocal(env: Env = process.env): Promise<CliState["local"]> {
+  let base: string;
   try {
-    const res = await fetch(`${localBase(env)}/models`, { signal: AbortSignal.timeout(1000) });
+    base = localBase(env);
+  } catch (e) {
+    return { reachable: false, models: [], refused: (e as Error).message }; // and no request goes out
+  }
+  try {
+    const res = await fetch(`${base}/models`, { signal: AbortSignal.timeout(1000) });
     if (!res.ok) return { reachable: false, models: [] as string[] };
     const body = (await res.json()) as { data?: { id: string }[] };
     return { reachable: true, models: (body.data ?? []).map((m) => m.id) };

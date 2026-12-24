@@ -1,5 +1,5 @@
 // PostgREST, the open-source data server Supabase itself runs, started for the app's own Postgres.
-// The program ships inside the app (resources/postgrest); without it the app uses a Supabase you already run.
+// The program ships inside the app (resources/postgrest, from desktop/vendor/postgrest), with its MIT licence beside it.
 const { spawn } = require("node:child_process");
 const { existsSync, writeFileSync } = require("node:fs");
 const { delimiter, join } = require("node:path");

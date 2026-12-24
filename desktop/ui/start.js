@@ -17,6 +17,8 @@ function showError(text) {
   status("");
   $("errorText").textContent = text;
   $("error").style.display = "block";
+  // When the database won't open and there are backups, one can be put back from here.
+  d.info().then((info) => { $("restore").hidden = !(info && info.canRestore); });
 }
 
 async function choose(fn) {
@@ -38,12 +40,15 @@ d.onStatus((text) => {
 $("fresh").onclick = () => choose(d.startFresh);
 $("retry").onclick = () => choose(d.retry);
 $("log").onclick = () => d.openLog();
+$("restore").onclick = () => d.restore();
 
 (async () => {
   const info = await d.info();
   if (info.mode) {
     $("lead").textContent = "Opening your money…";
-    status("Starting…");
+    // Something said before this page loaded (a keys file that can't be read, a restore under way) still shows.
+    if (info.error) showError(info.error);
+    else if (!$("status").textContent) status(info.busy || "Starting…");
     return;
   }
   $("title").textContent = "Welcome to Bagman";

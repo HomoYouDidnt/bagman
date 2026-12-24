@@ -56,6 +56,18 @@ assert.deepEqual(b, { cash: 812.4, cards: 75.5, cardCount: 2 });
 assert.equal(leftBalances([{ type: "credit", subtype: "credit card", included: true, balance: 500, spent: -40 }]).cards, 0, "refunds past charges: nothing");
 assert.equal(leftBalances([{ type: "depository", subtype: "savings", included: true, balance: 10 }]).cash, null, "no checking: no number");
 
+// Pending money out. No available balance from the bank: a $120 pending debit isn't in the current balance yet, while
+// the calendar already counts a pending bill as paid, so it comes off cash. With an available balance it's already out.
+const chk = { type: "depository", subtype: "checking", included: true, balance: 500 };
+assert.equal(leftBalances([{ ...chk, available: null, pending: 120 }]).cash, 380);
+assert.equal(leftBalances([{ ...chk, available: 380, pending: 120 }]).cash, 380, "available already has it: not twice");
+// A card whose balance leaves pending out: $200 posted and paid off, $60 pending. Spent this month is $260; it owes $60
+// with the pending charge, so $60 counts (the cap used to cut it to $0).
+const card = { type: "credit", subtype: "credit card", included: true };
+assert.equal(leftBalances([{ ...card, balance: 0, spent: 260, pending: 60 }]).cards, 60);
+assert.equal(leftBalances([{ ...card, balance: -100, spent: 60, pending: 60 }]).cards, 0, "in credit past the pending charge: owes nothing");
+assert.equal(leftBalances([{ ...card, balance: 9800, spent: 45, pending: 45 }]).cards, 45, "a carried balance still never comes off");
+
 // A worked example: $880 in checking, $940 due, and a roommate's $250 on the 26th counted.
 const gd = { key: "p:g:2026-12-26", date: "2026-12-26", name: "Roommate, internet share", amount: 250, kind: "income" as const, planned: true as const };
 const bill = { key: "b", date: "2026-12-28", name: "Bills", amount: 940, kind: "bill" as const };

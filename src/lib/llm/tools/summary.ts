@@ -1,7 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { allRows, displayName, expandSplits, isIncome, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
+import { allRows, displayName, expandSplits, isIncome, isSpendRow, TXN_SELECT, today, typicalMonthly, type Txn } from "@/lib/data";
+import { ymd } from "@/lib/format";
 import { namesFor } from "@/lib/llm/gate";
 import { fullTools, profileText, type Tool } from "@/lib/llm/shared";
 import { plannedTools } from "@/lib/llm/tools/planned";
@@ -11,7 +12,7 @@ import { accountsSummary, holdingsSummary, profileForModel, recurringSummary, ro
 
 const tool = <S extends z.ZodObject>(t: { name: string; description: string; schema: S; run: (input: z.infer<S>) => Promise<string> }) => t as unknown as Tool;
 const SEES = "You see a summary: rounded amounts, months not days, placeholder names (⟨M1⟩), and bank_event for interest, fees, transfers, payments and tax.";
-const toRow = (t: Txn): Row => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null, spend: isSpend(t), income: isIncome(t) });
+const toRow = (t: Txn): Row => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null, spend: isSpendRow(t), income: isIncome(t) });
 const monthStart = (d: string) => `${d.slice(0, 7)}-01`;
 const monthEnd = (d: string) => new Date(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 0)).toISOString().slice(0, 10);
 
@@ -100,7 +101,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       schema: z.object({}),
       // Plus the same typical month every page shows (typicalMonthly), rounded, so the AI and the app agree on income.
       run: async () => {
-        const t = await typicalMonthly(supabase, userId, new Date().toISOString().slice(0, 10)).catch(() => null);
+        const t = await typicalMonthly(supabase, userId, ymd(await today())).catch(() => null);
         const typical = t ? `\nTypical month (average of recent full months): income about ${roundMoney(t.income)}, spending about ${roundMoney(t.spend)}.` : "";
         return profileText(profileForModel(profile)) + typical;
       },

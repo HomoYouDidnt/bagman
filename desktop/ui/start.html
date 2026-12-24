@@ -20,6 +20,7 @@
   button.choice span { color: var(--muted); }
   #status { min-height: 1.5em; color: var(--muted); }
   #error { display: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  #error button[hidden] { display: none; }
   #error button { margin-top: 10px; margin-right: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; cursor: pointer; }
   .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s 0.8s linear infinite; margin-right: 8px; vertical-align: -1px; }
   @keyframes s { to { transform: rotate(360deg); } }
@@ -34,7 +35,7 @@
     <button class="choice" id="fresh"><b>Start fresh on this computer</b><span id="freshNote">Bagman keeps your money data in its own database here.</span></button>
   </div>
   <div id="status"></div>
-  <div id="error"><div id="errorText"></div><button id="retry">Try again</button><button id="log">Open the log</button></div>
+  <div id="error"><div id="errorText"></div><button id="retry">Try again</button><button id="restore" hidden>Restore a backup…</button><button id="log">Open the log</button></div>
 </main>
 <script src="start.js"></script>
 </body>

@@ -17,6 +17,9 @@ async function until(w, js, ms = 15000) {
 }
 
 app.whenReady().then(async () => {
+  // Like the app itself (main.cjs): no spell-check dictionary download from Google.
+  session.defaultSession.setSpellCheckerDictionaryDownloadURL("http://127.0.0.1:9/");
+  session.defaultSession.setSpellCheckerEnabled(false);
   const out = {};
   try {
     const url = new URL(process.env.BAGMAN_URL);

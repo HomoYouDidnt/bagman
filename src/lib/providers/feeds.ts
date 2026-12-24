@@ -78,13 +78,16 @@ export type EbTxn = {
 };
 /** Settled rows only: pending ones get new ids when they book, which would double them up. Direction comes from the indicator. */
 export function ebTxn(t: EbTxn, uid: string): FeedTxn | null {
-  const date = t.booking_date ?? t.value_date ?? t.transaction_date;
+  // The row's day is when you made it (transaction_date, a card purchase), not when it booked days later and maybe in
+  // the next month. The id fallback keeps the booking day, so rows saved before this keep their ids.
+  const booked = t.booking_date ?? t.value_date ?? t.transaction_date;
+  const date = t.transaction_date ?? booked;
   const n = num(t.transaction_amount?.amount);
   if (t.status !== "BOOK" || !date || n == null || !t.credit_debit_indicator) return null;
   const out = t.credit_debit_indicator === "DBIT";
   const text = (Array.isArray(t.remittance_information) ? t.remittance_information.join(" ") : t.remittance_information) || t.note || "";
   const other = (out ? t.creditor?.name : t.debtor?.name) ?? null;
-  const id = t.transaction_id || t.entry_reference || `${date}|${n}|${text}`; // no id from the bank: same day, amount and text is the same row
+  const id = t.transaction_id || t.entry_reference || `${booked}|${n}|${text}`; // no id from the bank: same day, amount and text is the same row
   return { plaid_transaction_id: `enablebanking:${uid}:${id}`, account_ref: `enablebanking:${uid}`, date: date.slice(0, 10), amount: out ? Math.abs(n) : -Math.abs(n), name: text || other || "Transaction", merchant_name: other, logo_url: null, pending: false, plaid_category: t.bank_transaction_code?.code ?? null };
 }
 async function ebFeed(env: Env, token: string, since: string, f?: Fetch) {
@@ -128,9 +131,10 @@ export function basiqAccount(a: BasiqAccount): FeedAccount {
   return { plaid_account_id: `basiq:${a.id}`, name: a.displayName || a.name || "Account", official_name: a.class?.product ?? null, mask: last4(a.maskedNumber ?? a.accountNo), type, subtype, current_balance: owed(type, num(a.balance)), available_balance: num(a.availableFunds), credit_limit: null, currency: a.currency ?? null };
 }
 export type BasiqTxn = { id: string; account?: string; postDate?: string | null; transactionDate?: string | null; amount?: string | number; description?: string; status?: string; enrich?: { cleanDescription?: string; merchant?: { businessName?: string } | null } | null; class?: string; subClass?: { title?: string } | null };
-/** Basiq: money out is negative. Ours: positive. Posted rows only. */
+/** Basiq: money out is negative. Ours: positive. Posted rows only, on the day they were made (transactionDate), not
+ *  the day they posted. */
 export function basiqTxn(t: BasiqTxn): FeedTxn | null {
-  const n = num(t.amount), date = t.postDate ?? t.transactionDate;
+  const n = num(t.amount), date = t.transactionDate ?? t.postDate;
   if (t.status !== "posted" || n == null || !date || !t.account) return null;
   return { plaid_transaction_id: `basiq:${t.id}`, account_ref: `basiq:${t.account}`, date: date.slice(0, 10), amount: -n, name: t.enrich?.cleanDescription || t.description || "Transaction", merchant_name: t.enrich?.merchant?.businessName ?? null, logo_url: null, pending: false, plaid_category: t.subClass?.title ?? t.class ?? null };
 }

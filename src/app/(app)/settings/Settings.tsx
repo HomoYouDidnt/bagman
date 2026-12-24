@@ -3,6 +3,7 @@
 import { Wrench, Bell, Bot, Check, CircleAlert, X, Database, Landmark, Link2, Palette, RefreshCw, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { BigAlertCard } from "@/components/BigAlertCard";
+import { ToneCard } from "@/components/ToneCard";
 import { ClearMyData, ClearTestData, RemoveTest } from "@/components/ClearTestData";
 import { GmailReader } from "@/components/GmailReader";
 import { UpdatesCard } from "@/components/DesktopUpdates";
@@ -33,7 +34,7 @@ const NAV: { id: Group; label: string; icon: LucideIcon; what: string }[] = [
   { id: "profile", label: "Profile", icon: User, what: "Your account, country and money profile." },
   { id: "banks", label: "Banks", icon: Landmark, what: "Where Bagman reads your accounts and transactions from." },
   { id: "database", label: "Database", icon: Database, what: "Bagman's own database, on this computer. Clear your data here." },
-  { id: "alerts", label: "Alerts", icon: Bell, what: "Your big-purchase red flag: the amount, and what never counts." },
+  { id: "alerts", label: "Alerts", icon: Bell, what: "Your big-purchase red flag, what never counts, and how nudges are worded." },
   { id: "ai", label: "AI assistant", icon: Bot, what: "What answers when you ask Bagman about your money." },
   { id: "referrals", label: "Referral links", icon: Link2, what: "Your own links for the Cards page." },
   { id: "appearance", label: "Appearance", icon: Palette, what: "How Bagman looks on this device." },
@@ -48,7 +49,7 @@ const groupOf = (s: Section): Group => PLACE[s.id] ?? (/bank/i.test(`${s.title} 
 const SERVER: Group[] = ["banks", "database", "referrals", "advanced"];
 const attention = (s: Section) => s.status === "error" || (s.status === "todo" && s.kind !== "more");
 
-export function Settings({ signedIn, local, folder, repo, email, profile, mode, testItems, message, aiMode, initialGroup, simple = true, hidden = false }: { simple?: boolean; hidden?: boolean; signedIn: boolean; local: boolean; folder: string; repo: string | null; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
+export function Settings({ signedIn, local, folder, email, profile, mode, testItems, message, aiMode, initialGroup, simple = true, hidden = false }: { simple?: boolean; hidden?: boolean; signedIn: boolean; local: boolean; folder: string; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
   const [group, setGroup] = useState<Group>(NAV.some((n) => n.id === initialGroup) ? (initialGroup as Group) : "profile");
   const [data, setData] = useState<SetupStatus | null>(null);
   const [failed, setFailed] = useState(false);
@@ -145,11 +146,11 @@ export function Settings({ signedIn, local, folder, repo, email, profile, mode, 
             <Link href="/welcome?step=start" className="btn inline-block">Open the setup guide</Link>
           </Card>
         )}
-        {group === "alerts" && <BigAlertCard />}
+        {group === "alerts" && <><BigAlertCard /><ToneCard /></>}
         {group === "improve" && <UpdatesCard />}
-        {group === "improve" && <ImproveCard folder={folder} repo={repo} />}
+        {group === "improve" && <ImproveCard folder={folder} />}
         {group === "database" && (
-          <Card title="Clear my data" what="Disconnects every bank and deletes your accounts, transactions, bills, budgets, rules, plans and chats. Your sign-in, profile answers and AI connection stay. Only your own data is touched.">
+          <Card title="Clear my data" what="Disconnects every bank and deletes your accounts, transactions, bills, budgets, funds, rules, plans and chats. Your sign-in, profile answers and AI connection stay. Only your own data is touched.">
             <ClearMyData />
           </Card>
         )}
@@ -635,19 +636,17 @@ function SwitchMode({ to, canWrite, writeNote, testItems, onCancel, onSwitched }
 }
 
 
-function ImproveCard({ folder, repo }: { folder: string; repo: string | null }) {
+// folder: where Bagman's code is, when it runs from it (npm run dev). Empty in the desktop app, which runs a built copy.
+function ImproveCard({ folder }: { folder: string }) {
   const line = "block font-mono text-[13px] rounded-lg border border-line px-3 py-2 break-all";
-  const github = repo ? `https://github.com/${repo}` : null;
   if (!folder) return (
-    <>
-      <Card title="Change anything" what="Claude Code, Codex or opencode can make the change. The repo's CLAUDE.md tells them Bagman's privacy rules.">
-        <ol className="space-y-3 text-sm list-decimal pl-5">
-          <li className="space-y-1.5">Copy your code to your computer and start your AI app.<code className={line}>git clone {github ?? "<your repo>"} bagman &amp;&amp; cd bagman &amp;&amp; claude</code></li>
-          <li>Say what you want, like &quot;add a chart of my spending by weekday&quot;.</li>
-          <li className="space-y-1.5">Publish it. Vercel rebuilds your site.<code className={line}>git add -A &amp;&amp; git commit -m &quot;My change&quot; &amp;&amp; git push</code></li>
-        </ol>
-      </Card>
-    </>
+    <Card title="Change anything" what="Claude Code, Codex or opencode can make the change. The repo's CLAUDE.md tells them Bagman's privacy rules.">
+      <ol className="space-y-3 text-sm list-decimal pl-5">
+        <li className="space-y-1.5">Copy Bagman&apos;s code from your GitHub repo to a folder, then start your AI app there.<code className={line}>git clone &lt;your Bagman repo&gt; bagman &amp;&amp; cd bagman &amp;&amp; claude</code></li>
+        <li>Say what you want, like &quot;add a chart of my spending by weekday&quot;.</li>
+        <li className="space-y-1.5">Try it. Quit Bagman from the tray, then build and open your changed copy. It opens the same money data.<code className={line}>npm install &amp;&amp; cd desktop &amp;&amp; npm install &amp;&amp; npm run prepare-app &amp;&amp; npm start</code></li>
+      </ol>
+    </Card>
   );
   return (
     <Card title="Change anything" what="Claude Code, Codex or opencode can make the change. The repo's CLAUDE.md tells them Bagman's privacy rules.">

@@ -130,4 +130,13 @@ assert.match(trackLines(ni, $)[0], /^No checking account found yet/);
 const old = { unusual: [], newSubs: [], priceUps: [], upcoming: [], upcomingTotal: 0, cash: 10, left: { income: 3000, due: 100, spent: 2000, rest: 500, left: 400 } };
 assert.equal(trackLines(old, $)[0], "About $400.00 left this month at your usual pace.");
 assert.equal(tipText({ kind: "pace", key: "week", amount: 0, over: 50, by: "2026-10-31", on: "2026-10-22" }, { $ }), "Spend only on bills and essentials until Oct 31. This month is already $50.00 past what comes in.");
+// A refund takes the totals down in its own category, never below 0 (the Spending page's rule): $600 back on "Other".
+const refunded = checkinFacts({ due: [], txns: busy, refunds: [{ date: "2026-10-21", amount: -600, merchant: "Shop", category: "Other" }], streams: [], cash: 500, income: 3240, today });
+assert.equal(refunded.weekSpend, 249, "the week's $849 less the $600 return");
+assert.equal(refunded.monthSpend, 6586);
+assert.equal(refunded.unusual.length, b.unusual.length, "odd charges still read purchases only");
+// A return of something bought last month is not negative spending in Dining.
+const back = checkinFacts({ due: [], txns: busy, refunds: [{ date: "2026-10-21", amount: -2000, merchant: "Dunkin'", category: "Dining & drinks" }], streams: [], cash: 500, income: 3240, today });
+assert.equal(back.monthSpend, 6130, "Dining floors at 0; Other is untouched");
+assert.deepEqual(back.bigCategories!.map((c) => c.category), ["Other"]);
 console.log("checkins: ok");

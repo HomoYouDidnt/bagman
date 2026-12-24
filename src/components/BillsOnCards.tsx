@@ -4,8 +4,8 @@ import { billOnCards, CARDS, catOf, fitsCredit, ownedCards, withReferrals, type 
 import { referralLinks } from "@/lib/cards-data";
 import { countryOf } from "@/lib/countries";
 import { creditOf } from "@/lib/credit";
-import { getUser } from "@/lib/data";
-import { fmtFor, fmtWith } from "@/lib/format";
+import { getUser, today as userToday } from "@/lib/data";
+import { fmtFor, fmtWith, ymd } from "@/lib/format";
 import { isStale } from "@/lib/recurring-find";
 import { streamKind } from "@/lib/subscriptions";
 import { PER_YEAR } from "@/lib/freq";
@@ -36,7 +36,8 @@ export async function loadBills() {
     supabase.from("accounts").select("name, official_name").eq("user_id", user!.id).eq("type", "credit"),
   ]);
   // Only what's still being charged, and only things bought (a subscription or a bill), never interest on the card itself.
-  const today = new Date().toISOString().slice(0, 10);
+  // The user's own today (their time zone), not UTC's: in the evening UTC is already tomorrow.
+  const today = ymd(await userToday());
   const rows = ((rec ?? []) as unknown as Row[]).filter((r) => !NOT_ON_A_CARD.has(r.category?.key ?? "") && !isStale(r.last_date, r.frequency, today, r.vouched)
     && ["subscription", "bill"].includes(streamKind({ ...r, category: r.category ?? null })));
   if (!rows.length) return { items: [], money, country };

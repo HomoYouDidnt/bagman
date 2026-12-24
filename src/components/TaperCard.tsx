@@ -6,6 +6,11 @@ import { useState } from "react";
 import { useMoney } from "@/components/Money";
 import { FLOORS, LEVEL_LABEL, LEVELS, nextSetting, ONE_OFF, type Level, type TaperSetting, type TaperView } from "@/lib/taper";
 import { createClient, updateMeta } from "@/utils/supabase/client";
+import { act } from "@/lib/actions/client";
+import type { FundView } from "@/lib/funds";
+import { savedSoFar, toPutAside } from "@/lib/saved-so-far";
+import { floorLine, heldLine, paceLine, savedLine } from "@/lib/taper-words";
+import type { Tone } from "@/lib/tone";
 
 export type TaperCat = { id: string; label: string; essential: boolean };
 
@@ -14,12 +19,18 @@ const SPEED: Record<Level, string> = { off: "No allowance, just the numbers.", g
 // The spending taper on Budgets: a monthly allowance for optional spending that comes down a little each month at the
 // speed you pick, never below the floor. Repeat charges sit apart (cancel them; willpower doesn't lower them), and each
 // category says whether it counts. A store can be marked either way with a rule, which wins over its category.
-export function TaperCard({ view, setting, cats, today }: { view: TaperView; setting: TaperSetting | null; cats: TaperCat[]; today: string }) {
+// funds: your named funds, so "saved so far" can go toward one. moved: what already went into funds from this month's.
+export function TaperCard({ view, setting, cats, today, tone, funds = [], moved = 0 }: {
+  view: TaperView; setting: TaperSetting | null; cats: TaperCat[]; today: string; tone: Tone; funds?: FundView[]; moved?: number;
+}) {
   const { money0 } = useMoney();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [showCats, setShowCats] = useState(false);
+  const open = funds.filter((f) => !f.done);
+  const [fundId, setFundId] = useState("");
+  const fund = open.find((f) => f.id === fundId) ?? open[0] ?? null;
 
   async function save(change: Partial<TaperSetting>) {
     setBusy(true);
@@ -31,6 +42,15 @@ export function TaperCard({ view, setting, cats, today }: { view: TaperView; set
     setBusy(false);
     if (error) return setErr("Couldn't save that. Try again.");
     router.refresh();
+  }
+
+  const saved = savedSoFar({ baseline: view.baseline, spent: view.spent, today, start: view.start, firstDate: view.firstDate });
+  const offer = toPutAside(saved, moved);
+  async function putAside() {
+    if (!fund || offer <= 0) return;
+    setBusy(true);
+    await act("fund.add_money", { fund: fund.id, amount: offer, month: today.slice(0, 7) }, { refresh: () => router.refresh() });
+    setBusy(false);
   }
 
   const on = view.allowance != null;
@@ -61,12 +81,9 @@ export function TaperCard({ view, setting, cats, today }: { view: TaperView; set
             <Stat label="Spent" value={money0(view.spent)} tone={view.pace === "over" ? "text-bad" : undefined} />
             <Stat label={view.left! < 0 ? "Over by" : "Left"} value={money0(Math.abs(view.left!))} tone={view.left! < 0 ? "text-bad" : "text-good"} />
           </div>
-          <p className="text-sm">
-            {view.pace === "over" ? "Over this month's allowance."
-              : <>About <span className="font-medium tabular">{money0(view.perWeek)}</span> a week keeps you inside it for the {view.daysLeft} days left{view.pace === "ahead" ? ", a little ahead of pace so far" : ""}.</>}
-          </p>
-          {view.held && <p className="text-sm text-muted">Last month went well over, so this month keeps last month&apos;s allowance instead of cutting again.</p>}
-          {view.atFloor && <p className="text-sm text-muted">At the floor: the allowance stops coming down here.</p>}
+          <p className="text-sm">{paceLine(view, tone, money0)}</p>
+          {view.held && <p className="text-sm text-muted">{heldLine(tone)}</p>}
+          {view.atFloor && <p className="text-sm text-muted">{floorLine(tone)}</p>}
           {(view.thisMonth.affirm > 0 || view.thisMonth.cashAdvance > 0) && (
             <p className="text-sm text-muted">
               Counted this month: {[view.thisMonth.affirm > 0 && `${money0(view.thisMonth.affirm)} in Affirm buys`, view.thisMonth.cashAdvance > 0 && `${money0(view.thisMonth.cashAdvance)} in cash advances`].filter(Boolean).join(" and ")}.
@@ -77,6 +94,39 @@ export function TaperCard({ view, setting, cats, today }: { view: TaperView; set
         <p className="text-sm">
           Your usual month of optional spending is about <span className="font-medium tabular">{money0(view.baseline)}</span>. Pick a speed to start an allowance from it.
         </p>
+      )}
+
+      {saved.state !== "learning" && (
+        <div className="space-y-3 border-t border-line pt-4" aria-label="Saved so far">
+          <div className="grid grid-cols-2 gap-3">
+            {saved.state === "over"
+              ? <Stat label="Over your usual pace" value={money0(saved.over)} tone="text-bad" />
+              : <Stat label="Saved so far this month" value={money0(saved.saved)} tone={saved.saved > 0 ? "text-good" : undefined} />}
+            <Stat label="A year at this pace" value={saved.year != null ? money0(saved.year) : saved.state === "under" ? "Too early" : money0(0)} />
+          </div>
+          <p className="text-sm">{savedLine(saved, tone, money0)}</p>
+          <p className="text-xs text-muted">
+            Against your usual {money0(saved.baseline)} month of optional spending, day by day: {saved.days} of {saved.ofDays} days in, your usual pace is {money0(saved.pace)} and you&apos;ve spent {money0(Math.max(0, saved.spent))}.
+            {saved.year == null && saved.state === "under" ? " A year shows after a week." : ""}
+          </p>
+          {offer > 0 && (fund ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn" disabled={busy} onClick={putAside}>Put {money0(offer)} toward{open.length > 1 ? "" : ` ${fund.name}`}</button>
+                {open.length > 1 && (
+                  <select className="select w-auto" aria-label="Fund" disabled={busy} value={fund.id} onChange={(e) => setFundId(e.target.value)}>
+                    {open.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                  </select>
+                )}
+              </div>
+              <p className="text-xs text-muted">No real money moves. This only adds it to the fund in Bagman. To keep it apart for real, move it to savings in your bank.</p>
+            </div>
+          ) : (
+            <p className="text-sm text-muted">
+              {funds.length ? "Every fund is full." : "Put it toward something:"} <Link href="/funds" className="underline underline-offset-2 hover:text-ink">{funds.length ? "Add another fund" : "make a fund"}</Link>{funds.length ? "." : ", like Car repair."}
+            </p>
+          ))}
+        </div>
       )}
 
       {view.level !== "off" && (

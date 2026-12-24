@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { bigPurchases, budgetLine, hitText, type BigSetting } from "@/lib/big-alert";
 import { fixedStores, storeOf, type TaperSetting } from "@/lib/taper";
 import { loadTaperInputs, taperFrom, taperSince } from "@/lib/taper-load";
+import { toneOf } from "@/lib/tone";
 
 // The big-purchase alert for the desktop tick: one read (the taper's, tracked accounts only, so a switched-off account
 // never fires) gives the charges to flag and, when the taper is on, its allowance for the budget line.
@@ -24,7 +25,8 @@ export async function loadBigAlert(supabase: SupabaseClient, uid: string, meta: 
   });
   if (!hits.length) return { hits: [], budget: null };
   const allowance = taperSetting?.level && taperSetting.level !== "off" ? taperFrom(inputs, taperSetting, today) : null;
-  const budget = budgetLine(left, allowance && allowance.allowance != null ? { left: allowance.left ?? null } : null) || null;
+  const tone = toneOf(meta?.tone); // Settings, Alerts: the same facts in the words you picked
+  const budget = budgetLine(left, allowance && allowance.allowance != null ? { left: allowance.left ?? null } : null, tone) || null;
   // Names, amounts and words only; the desktop app keeps which ones it showed.
-  return { hits: hits.map((h) => ({ key: h.id, account: h.account, store: h.store, amount: h.amount, date: h.date, pending: !!h.pending, ...hitText(h, setting) })), budget };
+  return { hits: hits.map((h) => ({ key: h.id, account: h.account, store: h.store, amount: h.amount, date: h.date, pending: !!h.pending, ...hitText(h, setting, tone) })), budget };
 }

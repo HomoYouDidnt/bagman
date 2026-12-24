@@ -69,6 +69,9 @@ jobs:
       - name: Desktop tests (database, migrations, sample loans, backups, updater, second copy)
         run: cd desktop && bash test/windows/as-normal-user.sh 1800 npm test
 
+      - name: Update script for real (a new version that starts, one that never starts, a zip that doesn't match)
+        run: node desktop/test/windows/apply.mjs
+
       - name: Full app test against Windows PostgREST
         run: cd desktop && BAGMAN_TEST_POSTGREST="$(cygpath -w "$PWD/vendor/postgrest")" bash test/windows/as-normal-user.sh 1500 node --test --require ./test/fixtures/exit-reason.cjs test/e2e-postgrest.test.cjs
 

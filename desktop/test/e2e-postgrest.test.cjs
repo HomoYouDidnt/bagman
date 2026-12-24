@@ -136,12 +136,13 @@ test("someone else signed in to the same database sees none of it", { skip: !rea
 });
 
 test("Bagman's pages open signed in, with the money on them", { skip: !ready }, async () => {
-  for (const path of ["/", "/calendar", "/debt", "/transactions", "/accounts", "/recurring", "/budgets", "/settings"]) {
+  for (const path of ["/", "/calendar", "/debt", "/transactions", "/accounts", "/recurring", "/budgets", "/settings", "/funds", "/more"]) {
     const r = await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar }, redirect: "manual" });
     const body = await r.text();
     assert.equal(r.status, 200, `${path}: ${r.status} ${r.headers.get("location") ?? ""}\n${logs.slice(-20).join("\n")}`);
     assert.doesNotMatch(body, /Application error|Something went wrong/i, path);
     if (path === "/accounts") assert.match(body, /Test checking/, "the account added through PostgREST shows");
+    if (path === "/more") assert.match(body, /href="\/funds"/, "More links to Funds");
   }
   const home = await (await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } })).text();
   assert.match(home, /left this month/i, "Home shows the left-this-month number");

@@ -163,3 +163,14 @@ assert.deepEqual(profileForModel({ country: "US", credit: "good", creditAsOf: "2
 }
 
 console.log("privacy: ok");
+
+// A refund takes its category down for the month, never below 0, and isn't a purchase (same rule as the Spending page).
+{
+  const s = spendSummary([
+    { date: "2026-11-05", amount: 120, merchant: "SAMPLE SHOE SHOP", category: "Shopping", spend: true, income: false },
+    { date: "2026-11-12", amount: -60, merchant: "SAMPLE SHOE SHOP", category: "Shopping", spend: true, income: false },
+    { date: "2026-12-03", amount: -120, merchant: "SAMPLE SHOE SHOP", category: "Shopping", spend: true, income: false },
+  ], newNames());
+  assert.deepEqual(s.months.map((m) => [m.month, m.spent, m.purchases, m.received]), [["2026-11", 60, 1, 0], ["2026-12", 0, 0, 0]]);
+  console.log("refunds net in the AI's spending summary");
+}

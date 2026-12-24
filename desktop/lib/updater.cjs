@@ -8,7 +8,7 @@
 // Nothing is asked of GitHub until the repo is named in package.json ("bagman": { "updateRepo": "owner/name" }) and
 // a public key is in the build. The person can turn checking off in the tray.
 const { createHash, createPublicKey, verify } = require("node:crypto");
-const { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } = require("node:fs");
+const { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 
 const MANIFEST = "bagman-update.json";
@@ -139,18 +139,32 @@ function hashFile(path) {
 // PowerShell treats the curly quotes ‘ ’ ‚ ‛ as single quotes too, so each is doubled like '.
 const ps = (s) => `'${String(s).replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q + q)}'`;
 
+// The file a version leaves once it has opened (single-instance lock, window and tray), so the installer knows the new
+// version really started. Left before its database starts: a slow first start mustn't be taken for a failed one.
+const markerFile = (dataDir, version) => join(dataDir, "updates", `started-${version}.ok`);
+function markStarted(dataDir, version) {
+  mkdirSync(join(dataDir, "updates"), { recursive: true });
+  writeFileSync(markerFile(dataDir, version), new Date().toISOString());
+}
+
 // The PowerShell that runs after Bagman closes: checks the zip again, unpacks it beside the app's folder, swaps the
 // folders (the old one is kept as <folder>-before-<version>, and only the newest such copy is kept), and opens
-// Bagman again. On any failure it puts the old folder back and opens that. A copy started with its own data folder
+// Bagman again. On any failure it puts the old folder back and opens that. Every rename is retried for 20 seconds (a
+// virus scanner or the indexer can hold a folder), and whatever is at the app's path is opened, so a lock never leaves
+// Bagman closed. Once the new version is open it waits up
+// to waitSec for that version's started marker (markerFile); with none, the new version is closed, its folder kept
+// as <folder>-failed-<version>, and the last version goes back and opens. A copy started with its own data folder
 // (BAGMAN_DESKTOP_DATA) reopens on that folder too, since the reopen runs from Task Scheduler, which doesn't pass it
 // along. The data folder isn't touched; the app took a backup before closing.
-function applyScript({ appDir, zip, sha256, version, pid, logFile, dataDir = null }) {
+function applyScript({ appDir, zip, sha256, version, pid, logFile, dataDir = null, marker, waitSec = 180 }) {
+  if (!marker) throw new Error("applyScript needs the started marker's path");
   return `$ErrorActionPreference = 'Stop'
-$app = ${ps(appDir)}; $zip = ${ps(zip)}; $want = ${ps(sha256.toUpperCase())}; $ver = ${ps(version)}; $log = ${ps(logFile)}
+$app = ${ps(appDir)}; $zip = ${ps(zip)}; $want = ${ps(sha256.toUpperCase())}; $ver = ${ps(version)}; $log = ${ps(logFile)}; $ok = ${ps(marker)}
 function Say($m) { Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format o), $m) }
 $parent = Split-Path -Parent $app; $leaf = Split-Path -Leaf $app
 $new = Join-Path $parent "$leaf-update"; $old = Join-Path $parent "$leaf-before-$ver"
-$swapped = $false
+$swapped = $false; $updated = $false
+function Rename-Soon($from, $name) { for ($i = 0; $i -lt 20; $i++) { try { Rename-Item -LiteralPath $from -NewName $name; return } catch { if ($i -eq 19) { throw }; Start-Sleep 1 } } }
 Say "started $ver (installer pid $PID)"
 try {
   for ($i = 0; $i -lt 240 -and (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
@@ -162,21 +176,42 @@ try {
   Expand-Archive -LiteralPath $zip -DestinationPath $new
   if (-not (Test-Path -LiteralPath (Join-Path $new 'Bagman.exe'))) { throw 'no Bagman.exe in the update' }
   if (Test-Path -LiteralPath $old) { $old = "$old-$(Get-Date -Format yyyyMMddHHmmss)" }
-  for ($i = 0; $i -lt 20; $i++) { try { Rename-Item -LiteralPath $app -NewName (Split-Path -Leaf $old); break } catch { if ($i -eq 19) { throw }; Start-Sleep 1 } }
+  Rename-Soon $app (Split-Path -Leaf $old)
   $swapped = $true
-  Rename-Item -LiteralPath $new -NewName $leaf
+  Rename-Soon $new $leaf
+  $updated = $true
   Say "updated to $ver; the last version is in $old"
   Say "swapped the folders"
   Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf-before-*" | Where-Object { $_.FullName -ne $old } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 } catch {
   Say "update to $ver failed: $_"
-  if ($swapped -and -not (Test-Path -LiteralPath $app)) { Rename-Item -LiteralPath $old -NewName $leaf; Say 'put the last version back' }
+  if ($swapped -and -not (Test-Path -LiteralPath $app)) {
+    try { Rename-Soon $old $leaf; Say 'put the last version back' } catch { Say "couldn't put the last version back: $_"; try { Rename-Soon $new $leaf; Say 'kept the new version instead' } catch { Say "couldn't put either version in place: $_" } }
+  }
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "opening Bagman"
 ${dataDir ? `$env:BAGMAN_DESKTOP_DATA = ${ps(dataDir)}
-` : ""}Start-Process -FilePath (Join-Path $app 'Bagman.exe')
+` : ""}Remove-Item -LiteralPath $ok -Force -ErrorAction SilentlyContinue
+try { Start-Process -FilePath (Join-Path $app 'Bagman.exe') } catch { Say "couldn't open Bagman: $_" }
+if ($updated) {
+  $up = $false
+  for ($i = 0; $i -lt ${Number(waitSec)} -and -not $up; $i++) { Start-Sleep 1; $up = Test-Path -LiteralPath $ok }
+  if ($up) { Say "$ver started" } else {
+    Say "update to $ver failed: the new version didn't start within ${Number(waitSec)} seconds, so the last version was put back"
+    $bad = Join-Path $parent "$leaf-failed-$ver"
+    try {
+      for ($i = 0; $i -lt 20; $i++) {
+        Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$app\\", [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }; Rename-Item -LiteralPath $app -NewName (Split-Path -Leaf $bad); break } catch { if ($i -eq 19) { throw }; Start-Sleep 1 }
+      }
+      try { Rename-Soon $old $leaf; Say 'put the last version back' } catch { Say "couldn't put the last version back: $_"; Rename-Soon $bad $leaf; Say 'kept the new version instead' }
+    } catch { Say "couldn't put the last version back: $_" }
+    # Whatever is at the app's path now (the last version, or the new one if neither move worked) opens again.
+    try { Start-Process -FilePath (Join-Path $app 'Bagman.exe') } catch { Say "couldn't open Bagman: $_" }
+  }
+}
 `;
 }
 
@@ -238,4 +273,4 @@ function outcome({ pending, current, logText = "" }) {
 }
 
 
-module.exports = { MANIFEST, EVERY, SOON, TASK, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, launchScript, cleanupScript, waitForLine, outcome, hashFile };
+module.exports = { MANIFEST, EVERY, SOON, TASK, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, markerFile, markStarted, launchScript, cleanupScript, waitForLine, outcome, hashFile };

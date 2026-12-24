@@ -2,6 +2,7 @@
 // No "@/" imports so `node src/lib/envfile.test.ts` can load it.
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { localAddressError } from "./llm/local-address.ts";
 
 type Spec = { label: string; secret: boolean; check: (v: string) => string | null };
 
@@ -30,7 +31,7 @@ export const ENV_KEYS: Record<string, Spec> = {
   BELVO_ENV: { label: "Mode", secret: false, check: (v) => (/^(sandbox|production)$/.test(v) ? null : "sandbox or production") },
   BELVO_TERMS_URL: { label: "Your terms page", secret: false, check: (v) => url(v) },
   DEV_LOGIN_EMAIL: { label: "Skip-login email", secret: false, check: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? null : "That isn't an email address") },
-  LOCAL_LLM_BASE_URL: { label: "Local model address", secret: false, check: (v) => url(v) },
+  LOCAL_LLM_BASE_URL: { label: "Local model address", secret: false, check: localAddressError }, // it sees full bank details: this computer or your network only
   LOCAL_LLM_MODEL: { label: "Local model name", secret: false, check: (v) => (/^[\w.:/-]{1,100}$/.test(v) ? null : "Letters, numbers and . : / - only") },
 };
 

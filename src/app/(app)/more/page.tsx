@@ -6,6 +6,7 @@ import { isSimple, SIMPLE_COOKIE } from "@/lib/simple-mode";
 
 const PAGES = [
   { href: "/plan", label: "Money plan", what: "Your goals and the order to tackle them in." },
+  { href: "/funds", label: "Funds", what: "Money put aside for something, like a car repair, with a target and progress." },
   { href: "/receipts", label: "Receipts", what: "Receipts from your email and the ones you add, matched to their charges. Export them for taxes." },
   { href: "/activity", label: "Activity", what: "Every change you or Ask Bagman made, with Undo." },
 ];
@@ -15,7 +16,7 @@ const EXTRA = [
   { href: "/cards", label: "Cards", what: "Which of your cards to use where." },
 ];
 
-// What isn't in the main menu: the money plan, Receipts, connecting your AI and, outside Simple mode, the card-offer pages.
+// What isn't in the main menu: the money plan, Funds, Receipts, connecting your AI and, outside Simple mode, the card-offer pages.
 export default async function More() {
   const simple = isSimple((await cookies()).get(SIMPLE_COOKIE)?.value);
   return (

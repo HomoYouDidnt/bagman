@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { getUser } from "@/lib/data";
 import { isSimple, SIMPLE_COOKIE } from "@/lib/simple-mode";
-import { isHosted } from "@/lib/llm/providers";
+import { desktopOn } from "@/lib/desktop";
 import { modeOf } from "@/lib/privacy";
 import { currentEnv, fromLocalhost, setupAccess, supabaseReady } from "@/lib/setup";
 import { createAdminClient } from "@/utils/supabase/admin";
@@ -22,8 +22,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <Settings
       signedIn={access.signedIn}
       local={local}
-      folder={isHosted() ? "" : process.cwd()}
-      repo={process.env.VERCEL_GIT_REPO_OWNER && process.env.VERCEL_GIT_REPO_SLUG ? `${process.env.VERCEL_GIT_REPO_OWNER}/${process.env.VERCEL_GIT_REPO_SLUG}` : null}
+      folder={desktopOn() ? "" : process.cwd()} // the desktop app runs a built copy, with no code to change in its folder
       email={user?.email ?? ""}
       profile={user?.user_metadata?.profile ?? {}}
       aiMode={modeOf(user?.user_metadata)}

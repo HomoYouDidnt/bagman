@@ -303,3 +303,61 @@ test("0042: a split charge counts each part in its own category; parts are the u
     c.release();
   }
 });
+
+test("0050: a refund comes off its own category's spending, never below 0 and never as income", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000050";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'refund@bagman.test')", [u]);
+  const card = (await q("insert into public.accounts (user_id, name, type) values ($1, 'Card', 'credit') returning id", [u])).rows[0].id;
+  const shop = (await q("select id from public.categories where user_id is null and key = 'GENERAL_MERCHANDISE'")).rows[0].id;
+  const tx = (id, date, amount) => q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, category_id) values ($1, $2, $3, $4, $5, 'SAMPLE SHOE SHOP', $6)", [u, card, id, date, amount, shop]);
+  await tx("t50-1", "2026-11-05", 120); // shoes
+  await tx("t50-2", "2026-11-12", -60); // half returned the same month
+  await tx("t50-3", "2026-12-03", -120); // a later return of something bought before
+  const c = await db.pool.connect();
+  try {
+    await c.query("begin");
+    await c.query("set local role authenticated");
+    await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+    const rows = (await c.query("select to_char(month, 'YYYY-MM') m, spend::float, income::float from public.money_by_month('2026-11-01', '2026-12-31') where category_id = $1 order by 1", [shop])).rows;
+    await c.query("commit");
+    assert.deepEqual(rows.map((r) => [r.m, r.spend, r.income]), [["2026-11", 60, 0], ["2026-12", 0, 0]]);
+  } finally {
+    c.release();
+  }
+});
+
+test("0051: funds are the user's own; another user sees none; a fund can't count someone else's account", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000051", other = "eeeeeeee-0000-0000-0000-000000000052";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'fund@bagman.test'), ($2, 'fund2@bagman.test')", [u, other]);
+  const theirs = (await q("insert into public.accounts (user_id, name, type) values ($1, 'Savings', 'depository') returning id", [other])).rows[0].id;
+  const c = await db.pool.connect();
+  const as = (who) => async (sql, args) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who, role: "authenticated" })]);
+      const r = (await c.query(sql, args)).rows;
+      await c.query("commit");
+      return r;
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    }
+  };
+  try {
+    const me = as(u), them = as(other);
+    await me("insert into public.funds (name, target, saved) values ('Car repair', 1000, 200)");
+    assert.equal((await me("select count(*)::int n from public.funds")).at(0).n, 1);
+    assert.equal((await them("select count(*)::int n from public.funds")).at(0).n, 0, "someone else sees none");
+    await assert.rejects(me("insert into public.funds (name, target, account_id) values ('Roof', 500, $1)", [theirs]), /isn't yours/);
+    await assert.rejects(me("insert into public.funds (name, target, saved) values ('Bad', 100, -5)"));
+    await assert.rejects(me("insert into public.funds (name, target) values ('car repair ', 50)"), /duplicate|unique/);
+    await c.query("set role anon");
+    await assert.rejects(c.query("select * from public.funds"), /permission denied/);
+    await c.query("reset role");
+  } finally {
+    c.release();
+  }
+});

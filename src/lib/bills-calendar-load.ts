@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { addDays, billsCalendar, calLoan, shiftMonth, stillOwed, type CalChange, type PlanRow, type CalLoan, type CalMonth, type CalPlanned, type CalSeen, type CalStream } from "@/lib/bills-calendar";
+import { addDays, billsCalendar, calLoan, seenFrom, shiftMonth, stillOwed, type CalChange, type PlanRow, type CalLoan, type CalMonth, type CalPlanned, type CalSeen, type CalStream } from "@/lib/bills-calendar";
 
 // Loads one month of the bills calendar for a user: the recurring charges Bagman found, hand-added loans
 // (Affirm and the like) on their usual day, and planned money typed in by hand (a roommate's share of a bill). Shared by the Calendar page, Home's "left this month" and the desktop
@@ -8,12 +8,12 @@ import { addDays, billsCalendar, calLoan, shiftMonth, stillOwed, type CalChange,
 type Row = {
   id: string; merchant_name: string; frequency: string; average_amount: number; last_date: string | null; next_date: string | null;
   is_income: boolean; active: boolean; status: string | null; category: { key: string } | null; account: { type: string } | null;
-  plaid_stream_id: string; cal_review: "new" | "yes" | "no";
+  plaid_stream_id: string; cal_review: "new" | "yes" | "no"; account_id?: string | null;
   ended_on?: string | null; vouched?: boolean;
 };
 type Loan = { id: string; name: string; custom_name: string | null; subtype: string | null; manual: boolean; balance: number | null; debt_payment: number | null; pay_amount: number | null; pay_day: number | null; pay_match: string | null; cal_review: "new" | "yes" | "no"; pay_next?: string | null; pay_by_hand?: boolean };
 const KIND: Record<string, string> = { student: "Student loan", auto: "Car loan", mortgage: "Mortgage" };
-const REC = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, plaid_stream_id, cal_review, ended_on, category:home_category(key), account:accounts(type)";
+const REC = "id, account_id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, plaid_stream_id, cal_review, ended_on, category:home_category(key), account:accounts(type)";
 const one = <T,>(x: T | T[] | null) => (Array.isArray(x) ? x[0] ?? null : x);
 
 export async function loadCalendar(supabase: SupabaseClient, uid: string, month: string, today: string): Promise<CalMonth> {
@@ -22,11 +22,12 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
     supabase.from("recurring").select(REC).eq("user_id", uid).eq("home_tracked", true),
     supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, pay_next, pay_by_hand, cal_review").eq("user_id", uid).eq("type", "loan").eq("included", true),
     supabase.from("planned").select("id, name, amount, income, day, active").eq("user_id", uid),
-    // This month's money in and out so far (pending too), on every account but loans: a hand-added item that arrived
-    // early, or a bill due in the last week that has already come out (on a card or from checking).
+    // This month's money in and out so far (pending too), on every account but loans, from a few days before the 1st
+    // (seenFrom): a hand-added item that arrived early, or a bill due in the last week that has already come out (on a
+    // card or from checking).
     thisMonth
       ? supabase.from("transactions").select("date, amount, account:accounts!inner(type)").eq("user_id", uid).eq("tracked", true).neq("account.type", "loan")
-          .eq("ignored", false).gte("date", `${month}-01`).lte("date", today)
+          .eq("ignored", false).gte("date", seenFrom(month)).lte("date", today)
       : Promise.resolve({ data: [] }),
     supabase.from("cal_changes").select("id, item, op, on_date, to_date, name, amount, income").eq("user_id", uid),
     // Affirm's own schedule for each plan (pay in 4 is every two weeks; the last payment is often a few cents off), and
@@ -50,7 +51,7 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
   const streams: CalStream[] = ((rec ?? []) as unknown as Row[]).map((r) => ({
     id: r.id, name: loanName(r), frequency: r.frequency, amount: Number(r.average_amount ?? 0),
     last_date: r.last_date, next_date: r.next_date, vouched: !!r.vouched,
-    is_income: r.is_income, active: r.active, status: r.status, account_type: one(r.account)?.type ?? null,
+    is_income: r.is_income, active: r.active, status: r.status, account_type: one(r.account)?.type ?? null, account_id: r.account_id ?? null,
     category: one(r.category)?.key ?? null,
     review: r.cal_review, source: r.plaid_stream_id.startsWith("bagman:") ? "bagman" : "bank", ended_on: r.ended_on ?? null,
   }));

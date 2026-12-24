@@ -1,8 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeLines, checkinFacts, sameDollars, type CheckinFacts } from "@/lib/checkins";
-import { allRows, expandSplits, today as todayDate, displayName, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
-import { runViaHelper } from "@/lib/llm/helper";
+import { allRows, expandSplits, today as todayDate, displayName, isRefund, isSpend, TXN_SELECT, typicalMonthly, type Txn } from "@/lib/data";
 import { runCodex, runGemini, runOpencode } from "@/lib/llm/cli-snapshot";
 import { AGENT_DIR, runClaudeCode } from "@/lib/llm/claude-code";
 import { levelOf, namesFor, pickProvider, unmask } from "@/lib/llm/gate";
@@ -18,6 +17,7 @@ import { loadLeft } from "@/lib/left-this-month-load";
 import { addDays, cashBalance, cashWords, isCash, type Acct } from "@/lib/insights";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createClient } from "@/utils/supabase/server";
+import { checkinTone, toneOf } from "@/lib/tone";
 import type { User } from "@supabase/supabase-js";
 import { loadUpcoming } from "@/lib/bills-calendar-load";
 
@@ -32,6 +32,8 @@ const SINCE = 5 * 864e5; // "since last week" compares with the latest review at
 const SYSTEM = `You are Bagman AI, the money assistant inside Bagman. Reword what changed in the user's week, from the facts given.
 Use only those facts, their exact dollar figures and names. Never add a number, a tip or advice: tips are shown separately.
 Write 2 to 4 lines, each starting with "- ". Plain short sentences. No headings, no bold, no em dashes. Lead with low cash or spending well above a usual week when the facts list them.`;
+// The tone you picked in Settings, Alerts changes the words only: the facts rules above hold in every tone.
+const systemFor = (tone: unknown) => [SYSTEM, checkinTone(toneOf(tone))].filter(Boolean).join("\n");
 
 // One generation per user at a time: a second request waits for the first. Memory only (one local server).
 const g = globalThis as unknown as { __bagmanCheckins?: Map<string, Promise<unknown>> };
@@ -100,6 +102,7 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
   const words = cashWords(accts);
   const facts = checkinFacts({
     txns: expandSplits(txns).filter(isSpend).map((t) => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null })),
+    refunds: expandSplits(txns).filter(isRefund).map((t) => ({ date: t.date, amount: t.amount, merchant: displayName(t), category: t.category?.label ?? null })),
     streams: (streams ?? []).map((s) => ({ ...s, average_amount: Number(s.average_amount), last_amount: s.last_amount == null ? null : Number(s.last_amount) })),
     due: await dueP,
     cash: checking.length ? checking.reduce((s, a) => s + Number(a.current_balance ?? 0), 0) : null,
@@ -118,6 +121,7 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
 
   // Off: no model call, the card shows the plain facts. Summary: placeholders and rounded amounts, names swapped back below.
   const provider = pickProvider(await providersFor(userId), user);
+  const system = systemFor(user.user_metadata?.tone);
   let summary: string | null = null;
   if (provider) {
     let out = "";
@@ -128,17 +132,16 @@ async function generate(supabase: Sb, user: User, replace: string | null) {
       ? { $: (n) => `about $${roundMoney(n).toLocaleString("en-US")}`, name: (k, n) => (k === "sub" ? ph(names, "Subscription", n) : who(names, "Merchant", n)), day: (d) => `in ${month(d)}` }
       : { $: fmt.money, day: (d) => new Date(d + "T00:00:00Z").toLocaleDateString(fmt.locale, { month: "short", day: "numeric", timeZone: "UTC" }) });
     const messages = [{ role: "user" as const, content: `Today is ${today}. This week's facts:\n${lines.map((l) => `- ${l}`).join("\n")}` }];
-    if (provider.helper) await runViaHelper({ userId, provider: provider.id, model: provider.use, system: SYSTEM, tools: makeTools(supabase, undefined, userId), messages, emit });
-    else if (provider.id === "claude") {
+    if (provider.id === "claude") {
       // No data tools needed: the facts are in the prompt, so the MCP config is empty.
       const mcpFile = join(AGENT_DIR, "mcp", "none.json");
       mkdirSync(join(AGENT_DIR, "mcp"), { recursive: true, mode: 0o700 });
       writeFileSync(mcpFile, '{"mcpServers":{}}');
-      await runClaudeCode({ messages, mcpFile, system: SYSTEM, emit, model: provider.use });
-    } else if (provider.id === "codex") await runCodex({ system: SYSTEM, tools: makeTools(supabase, undefined, userId), messages, emit });
-    else if (provider.id === "gemini") await runGemini({ system: SYSTEM, tools: makeTools(supabase, undefined, userId), messages, emit });
-    else if (provider.id === "opencode") await runOpencode({ system: SYSTEM, tools: makeTools(supabase, undefined, userId), messages, emit, model: provider.use ?? provider.model! });
-    else await runOpenAICompat({ ...(await compatRun(provider, userId)), label: provider.label, system: SYSTEM, messages, tools: [], emit });
+      await runClaudeCode({ messages, mcpFile, system, emit, model: provider.use });
+    } else if (provider.id === "codex") await runCodex({ system, tools: makeTools(supabase, undefined, userId), messages, emit });
+    else if (provider.id === "gemini") await runGemini({ system, tools: makeTools(supabase, undefined, userId), messages, emit });
+    else if (provider.id === "opencode") await runOpencode({ system, tools: makeTools(supabase, undefined, userId), messages, emit, model: provider.use ?? provider.model! });
+    else await runOpenAICompat({ ...(await compatRun(provider, userId)), label: provider.label, system, messages, tools: [], emit });
     out = out.replace(/^\u001e.*$/gm, "").replace(/—/g, ",").trim();
     // A dollar figure the facts don't have: keep the code wording.
     const newNumber = !sameDollars(out, lines);

@@ -4,10 +4,11 @@ const { join } = require("node:path");
 
 // The server starts with outbound-guard.cjs loaded, so it can only reach the hosts outbound.cjs allows.
 function startNext({ execPath, appDir, port, env, allowHosts = [], onLog = () => {} }) {
+  const { BAGMAN_MIGRATE_ONLY, ...inherited } = process.env; // only a restore sets it, through env
   const child = spawn(execPath, ["-r", join(__dirname, "outbound-guard.cjs"), join(appDir, "server.js")], {
     cwd: appDir, // Bagman reads supabase/migrations from here
     env: {
-      ...process.env,
+      ...inherited,
       ...env,
       ELECTRON_RUN_AS_NODE: "1", // Electron's own binary, acting as plain Node
       NODE_ENV: "production",

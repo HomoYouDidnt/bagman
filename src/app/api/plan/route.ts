@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { today as todayDate } from "@/lib/data";
 import { fmtFor, fmtWith, ymd } from "@/lib/format";
-import { runViaHelper } from "@/lib/llm/helper";
 import { runCodex, runGemini, runOpencode } from "@/lib/llm/cli-snapshot";
 import { AGENT_DIR, newSessionId, runClaudeCode } from "@/lib/llm/claude-code";
 import { runOpenAICompat } from "@/lib/llm/openai-compat";
@@ -60,8 +59,7 @@ const FAILED = /isn't (installed|signed in)|couldn't (answer|sign in)|usage limi
 async function ask(provider: Picked, supabase: Sb, userId: string, messages: ChatMessage[]) {
   let out = "";
   const emit = (t: string) => (out += t);
-  if (provider.helper) await runViaHelper({ userId, provider: provider.id, model: provider.use, system: PLAN_SYSTEM, tools: makeTools(supabase, undefined, userId), messages, emit });
-  else if (provider.id === "claude") {
+  if (provider.id === "claude") {
     // No data tools: the facts are in the prompt, so the MCP config is empty.
     const mcpFile = join(AGENT_DIR, "mcp", "none.json");
     mkdirSync(join(AGENT_DIR, "mcp"), { recursive: true, mode: 0o700 });

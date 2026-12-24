@@ -7,7 +7,7 @@ import { ACTION, check } from "@/lib/actions/catalog";
 import { loadCalendar } from "@/lib/bills-calendar-load";
 import { nextDueOn } from "@/lib/bills-calendar";
 
-const TABLES = ["recurring", "cal_changes", "planned", "accounts", "transactions", "rules"] as const;
+const TABLES = ["recurring", "cal_changes", "planned", "accounts", "transactions", "rules", "funds"] as const;
 type Table = (typeof TABLES)[number];
 export type Step =
   | { op: "update"; table: Table; id: string; set: Record<string, unknown> }
@@ -64,6 +64,10 @@ const account = async (c: Ctx, ref: string, only?: (a: Acct) => boolean, what = 
   const rows = (await ok(c.db.from("accounts").select("id, name, custom_name, manual, type, included, pay_amount, pay_day, pay_match, apr").eq("user_id", c.uid))) as Acct[];
   return pick(only ? rows.filter(only) : rows, ref, (a) => a.custom_name || a.name, () => "", what);
 };
+type FundRow = { id: string; name: string; target: number; saved: number; account_id: string | null; sort: number; saved_month: string | null; saved_month_amount: number; created_at: string; user_id: string };
+const funds = async (c: Ctx) => (await ok(c.db.from("funds").select("*").eq("user_id", c.uid), "Funds aren't set up yet. Restart Bagman to finish its update.")) as FundRow[];
+// The accounts a fund can count: cash you keep in the bank (savings, checking, money market), never a card or a loan.
+const savingsLike = (a: Acct) => a.type === "depository";
 const prior = <T extends Record<string, unknown>>(row: T, keys: string[]) => Object.fromEntries(keys.map((k) => [k, row[k] ?? null]));
 const upd = async (c: Ctx, table: Table, id: string, set: Record<string, unknown>, before: Record<string, unknown>): Promise<Step> => {
   await ok(c.db.from(table).update(set).eq("id", id));
@@ -268,6 +272,44 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     const r = await pick(rows, a.match, (x) => x.match, (x) => x.created_at, "rule");
     await ok(c.db.from("rules").delete().eq("id", r.id));
     return { summary: `Removed the rule for "${r.match}".`, undo: [{ op: "insert", table: "rules", row: r }] };
+  },
+  "fund.add": async (c, a) => {
+    const rows = await funds(c);
+    if (rows.some((f) => norm(f.name) === norm(a.name))) throw new Refused(`You already have a fund called ${a.name}.`);
+    const acct = a.account ? await account(c, a.account, savingsLike, "savings account") : null;
+    const sort = rows.reduce((m, f) => Math.max(m, Number(f.sort) + 1), 0);
+    const made = (await ok(c.db.from("funds").insert({ name: a.name, target: a.target, saved: a.saved ?? 0, account_id: acct?.id ?? null, sort: Math.min(sort, 10000) }).select("id").single())) as { id: string };
+    return { summary: `Added the fund ${a.name}, ${money(a.target)} target.`, undo: [{ op: "delete", table: "funds", id: made.id }] };
+  },
+  "fund.edit": async (c, a) => {
+    const rows = await funds(c);
+    const f = await pick(rows, a.fund, (r) => r.name, (r) => r.created_at, "fund");
+    if (a.name && norm(a.name) !== norm(f.name) && rows.some((r) => r.id !== f.id && norm(r.name) === norm(a.name))) throw new Refused(`You already have a fund called ${a.name}.`);
+    const set: Record<string, unknown> = Object.fromEntries(Object.entries({ name: a.name, target: a.target, saved: a.saved, sort: a.sort }).filter(([, v]) => v !== undefined));
+    if (a.account === null) set.account_id = null;
+    else if (a.account) set.account_id = (await account(c, a.account, savingsLike, "savings account")).id;
+    if (!Object.keys(set).length) throw new Refused("Say what to change.");
+    const undo = [await upd(c, "funds", f.id, set, prior(f, Object.keys(set)))];
+    return { summary: `Changed ${f.name}.`, undo };
+  },
+  "fund.add_money": async (c, a) => {
+    const f = await pick(await funds(c), a.fund, (r) => r.name, (r) => r.created_at, "fund");
+    const saved = Number(f.saved);
+    if (a.month && a.month !== c.today.slice(0, 7)) throw new Refused("That's another month's saved so far. Only this month's can go toward a fund.");
+    if (a.take && a.amount > saved + 0.005) throw new Refused(`${f.name} has ${money(saved)} put aside, so ${money(a.amount)} can't come out of it.`);
+    const set: Record<string, unknown> = { saved: Math.round((a.take ? saved - a.amount : saved + a.amount) * 100) / 100 };
+    // From "saved so far": remember how much of this month's went here, so the taper card never offers it twice.
+    if (a.month) {
+      set.saved_month = a.month;
+      set.saved_month_amount = Math.round(((f.saved_month === a.month ? Number(f.saved_month_amount) : 0) + a.amount) * 100) / 100;
+    }
+    const undo = [await upd(c, "funds", f.id, set, prior(f, Object.keys(set)))];
+    return { summary: a.take ? `Took ${money(a.amount)} out of ${f.name}. No real money moved.` : `Put ${money(a.amount)} toward ${f.name}. No real money moved.`, undo };
+  },
+  "fund.remove": async (c, a) => {
+    const f = await pick(await funds(c), a.fund, (r) => r.name, (r) => r.created_at, "fund");
+    await ok(c.db.from("funds").delete().eq("id", f.id));
+    return { summary: `Removed the fund ${f.name}.`, undo: [{ op: "insert", table: "funds", row: f }] };
   },
 };
 async function dropOnce(c: Ctx, id: string): Promise<Step[]> {

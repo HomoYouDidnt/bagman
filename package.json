@@ -3,15 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack -H 127.0.0.1",
-    "build": "next build",
-    "start": "next start",
+    "dev": "node scripts/next.mjs dev --turbopack -H 127.0.0.1",
+    "build": "node scripts/next.mjs build",
+    "start": "node scripts/next.mjs start",
     "lint": "eslint"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",
     "@phosphor-icons/react": "^2.1.10",
-    "@rive-app/react-canvas": "^4.37.0",
     "@supabase/ssr": "^0.7.0",
     "@supabase/supabase-js": "^2.118.0",
     "gsap": "^3.15.0",

@@ -2,7 +2,7 @@
 // Plain Node (no Electron here), so it's tested on its own.
 const net = require("node:net");
 const { randomBytes } = require("node:crypto");
-const { mkdirSync } = require("node:fs");
+const { mkdirSync, readFileSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const jwt = require("./jwt.cjs");
 const { startDb } = require("./db.cjs");
@@ -32,6 +32,26 @@ async function freePort(from, span = 1) {
   throw new Error(`No free port near ${from}`);
 }
 
+// What Bagman's server left after updating the database at its start (src/lib/migrate.ts migrateAndRecord):
+// { at, ok, applied, pending, held, error }, or null when there's no word yet.
+const MIGRATIONS_FILE = "migrations.json";
+function readMigrations(dataDir) {
+  try {
+    const r = JSON.parse(readFileSync(join(dataDir, MIGRATIONS_FILE), "utf8"));
+    return r && typeof r.ok === "boolean" ? r : null;
+  } catch {
+    return null;
+  }
+}
+async function waitMigrations(dataDir, ms = 30000, alive = () => true) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const r = readMigrations(dataDir);
+    if (r || Date.now() >= end || !alive()) return r;
+    await new Promise((res) => setTimeout(res, 250));
+  }
+}
+
 // Two copies of Bagman can't run at once: they'd both need the one address its pages talk to. Keep the open one;
 // this message is for the copy that couldn't start.
 const ANOTHER_COPY = "ANOTHER_COPY";
@@ -47,8 +67,11 @@ function anotherCopy(port) {
  * binDirs    where to look for PostgREST
  * settings   from config.loadSettings; secrets from config.loadSecrets
  * execPath   the Node to run Bagman's server with (Electron's own, in the app)
+ * migrateOnly  while restoring an older backup: the migrations the database is brought to (its own), or null for all
+ * The result's migrations: what the server's database update said (readMigrations); dbMissing: the db folder was
+ * gone but backups are there (lib/db.cjs). A database that won't start throws with stage "db".
  */
-async function startServices({ dataDir, appDir, binDirs = [], settings, secrets, execPath = process.execPath, log = () => {}, say = () => {}, gatewayPort = GATEWAY_PORT }) {
+async function startServices({ dataDir, appDir, binDirs = [], settings, secrets, execPath = process.execPath, log = () => {}, say = () => {}, gatewayPort = GATEWAY_PORT, migrateOnly = null }) {
   const stops = [];
   const stop = async () => {
     for (const s of stops.reverse()) await s().catch(() => {});
@@ -62,6 +85,7 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
     const siteUrl = `http://127.0.0.1:${nextPort}`;
     const desktopKey = randomBytes(32).toString("base64url");
     let pool, dbUrl, anonKey, serviceKey, gateway;
+    let dbMissing = false;
     const schema = schemaWatch(); // waits out PostgREST's reload after the app updates the database (schema-watch.cjs)
 
     if (settings.mode === "embedded") {
@@ -69,8 +93,11 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
       if (!binary) throw new Error("This copy of Bagman doesn't include its data server (PostgREST).");
       say("Starting your database…");
       mkdirSync(dataDir, { recursive: true });
-      const db = await startDb({ dir: join(dataDir, "db"), port: await freePort(54340), password: secrets.dbPassword, authenticatorPassword: secrets.authenticatorPassword, onLog: (m) => log(`[db] ${m}`) });
+      const db = await startDb({ dir: join(dataDir, "db"), port: await freePort(54340), password: secrets.dbPassword, authenticatorPassword: secrets.authenticatorPassword, backupsDir: join(dataDir, "backups"), onLog: (m) => log(`[db] ${m}`) }).catch((e) => {
+        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stage: "db" });
+      });
       stops.push(db.stop);
+      dbMissing = db.missingWithBackups;
       pool = db.pool;
       dbUrl = db.url;
       anonKey = jwt.apiKey("anon", secrets.jwtSecret);
@@ -108,15 +135,23 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
 
     let child = null;
     let wanted = true;
+    let only = migrateOnly;
+    let migrations = null;
     const launch = async () => {
       say("Opening Bagman…");
-      child = startNext({ execPath, appDir, port: nextPort, env: { ...env, ...userEnv(dataDir), BAGMAN_DATA_DIR: dataDir }, allowHosts: settings.allowHosts ?? [], onLog: (m) => { schema.app(m); log(`[app] ${m}`); } });
+      rmSync(join(dataDir, MIGRATIONS_FILE), { force: true });
+      migrations = null;
+      const limit = Array.isArray(only) ? { BAGMAN_MIGRATE_ONLY: only.join(",") } : {};
+      child = startNext({ execPath, appDir, port: nextPort, env: { ...env, ...userEnv(dataDir), BAGMAN_DATA_DIR: dataDir, ...limit }, allowHosts: settings.allowHosts ?? [], onLog: (m) => { schema.app(m); log(`[app] ${m}`); } });
       const me = child;
       me.on("exit", (code) => {
         log(`[app] exited ${code}`);
         if (wanted && me === child) setTimeout(() => wanted && me === child && launch().catch((e) => log(`[app] restart failed: ${e.message}`)), 2000);
       });
       if (!(await waitHttp(`${siteUrl}/api/setup/first-run`, 90000, () => me.exitCode === null))) throw new Error("Bagman's server didn't start. The log in the data folder says why.");
+      migrations = await waitMigrations(dataDir, 30000, () => me.exitCode === null);
+      if (!migrations) log("[app] no word from the database update after 30 s");
+      else if (!migrations.ok) log(`[app] the database update failed: ${migrations.error ?? "no reason given"}`);
       if (!(await schema.wait())) log("[rest] still reloading its table list after 15 s; going on");
     };
     await launch();
@@ -133,8 +168,14 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
       anonKey,
       serviceKey,
       mode: settings.mode,
-      // After keys change in setup: start Bagman's server again with them.
-      restartApp: async () => {
+      dbMissing,
+      get migrations() {
+        return migrations;
+      },
+      // After keys change in setup: start Bagman's server again with them. After a restore: again with every
+      // migration (migrateOnly null), so the ones newer than the backup run on its rows.
+      restartApp: async ({ migrateOnly: next = null } = {}) => {
+        only = next;
         const old = child;
         child = null;
         old?.kill();
@@ -149,4 +190,4 @@ async function startServices({ dataDir, appDir, binDirs = [], settings, secrets,
   }
 }
 
-module.exports = { startServices, freePort, portFree, anotherCopy, ANOTHER_COPY, GATEWAY_PORT, PLACEHOLDER_KEY };
+module.exports = { startServices, readMigrations, waitMigrations, MIGRATIONS_FILE, freePort, portFree, anotherCopy, ANOTHER_COPY, GATEWAY_PORT, PLACEHOLDER_KEY };

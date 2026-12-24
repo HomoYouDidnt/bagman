@@ -1,3 +1,5 @@
 postgrest.exe: PostgREST v14.18 for Windows x86-64, from the project's official GitHub release
 (PostgREST/postgrest, asset postgrest-v14.18-windows-x86-64.zip, sha256 of the zip
 f24ca175b34d1ec0f3fc6d4c778f279f70577f6b3784b19aaa321e22bc3959b9). MIT licence.
+LICENSE: PostgREST's licence, from the project's repository at tag v14.18. It ships beside postgrest.exe
+(desktop/package.json copies this whole folder into the app's resources/postgrest).

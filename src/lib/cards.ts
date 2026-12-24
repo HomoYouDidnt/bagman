@@ -186,7 +186,8 @@ export function yearlySpend(txns: { date: string; amount: number; key?: string |
   const first = Math.min(...txns.map((t) => Date.parse(t.date)));
   const days = Math.min(365, Math.max(30, (today.getTime() - first) / 864e5));
   for (const t of txns) out[catOf(t.key)] += t.amount;
-  for (const k in out) out[k as Cat] *= 365 / days;
+  // Refunds (negative) take their bucket down, never below 0: money back earns no rewards.
+  for (const k in out) out[k as Cat] = Math.max(0, out[k as Cat]) * 365 / days;
   return out;
 }
 

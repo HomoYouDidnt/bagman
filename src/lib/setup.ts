@@ -211,7 +211,7 @@ export async function setupStatus(signedIn: boolean): Promise<SetupStatus> {
 const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 function writeAllowedBasics(): { ok: boolean; reason?: string } {
-  if (process.env.NODE_ENV === "production" && process.env.ALLOW_SETUP_WRITES !== "1") return { ok: false, reason: "Keys for this site are set where it's hosted, such as your Vercel project's environment variables." };
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_SETUP_WRITES !== "1") return { ok: false, reason: "Bagman's keys can only be changed from the desktop app on your PC." };
   return { ok: true };
 }
 

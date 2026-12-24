@@ -119,7 +119,7 @@ test("a redirect to some other host is refused", async () => {
 });
 
 test("the apply script checks the zip again, keeps the last version and rolls back on failure", () => {
-  const s = u.applyScript({ appDir: "C:\\Users\\Mom's PC\\Downloads\\Bagman", zip: "C:\\x\\Bagman-0.3.0-win.zip", sha256: sha, version: "0.3.0", pid: 4242, logFile: "C:\\x\\update.log" });
+  const s = u.applyScript({ appDir: "C:\\Users\\Mom's PC\\Downloads\\Bagman", zip: "C:\\x\\Bagman-0.3.0-win.zip", sha256: sha, version: "0.3.0", pid: 4242, logFile: "C:\\x\\update.log", marker: "C:\\x\\started-0.3.0.ok" });
   assert.match(s, /\$app = 'C:\\Users\\Mom''s PC\\Downloads\\Bagman'/, "quotes are escaped");
   assert.ok(s.includes(`'${sha.toUpperCase()}'`));
   assert.match(s, /Get-Process -Id 4242/);
@@ -222,7 +222,7 @@ test("every channel the window's bridge uses has a handler, and update channels 
 });
 
 test("the installer logs that it started before it waits, and curly quotes in a path are escaped too", () => {
-  const s = u.applyScript({ appDir: "C:\\Users\\Mom\u2019s PC\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.2", pid: 4242, logFile: "C:\\x\\update.log" });
+  const s = u.applyScript({ appDir: "C:\\Users\\Mom\u2019s PC\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.2", pid: 4242, logFile: "C:\\x\\update.log", marker: "C:\\x\\started-0.3.0.ok" });
   assert.ok(s.includes("'C:\\Users\\Mom\u2019\u2019s PC\\Bagman'"), "a curly apostrophe is doubled like a straight one");
   assert.ok(s.indexOf('Say "started $ver') < s.indexOf("Get-Process -Id 4242"), "the started line comes before the wait");
   assert.match(s, /Say "swapped the folders"/);
@@ -263,11 +263,64 @@ test("after a restart, Bagman says whether the version changed and, if not, why"
 
 test("a copy with its own data folder reopens on that folder after updating; a normal copy sets nothing", () => {
   const sha = "a".repeat(64);
-  const base = { appDir: "C:\\Test\\Bagman-desktop", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.4", pid: 4242, logFile: "C:\\x\\update.log" };
+  const base = { appDir: "C:\\Test\\Bagman-desktop", zip: "C:\\x\\z.zip", sha256: sha, version: "0.3.4", pid: 4242, logFile: "C:\\x\\update.log", marker: "C:\\x\\started-0.3.4.ok" };
   const own = u.applyScript({ ...base, dataDir: "C:\\Test\\Mom\u2019s data" });
   const set = own.indexOf("$env:BAGMAN_DESKTOP_DATA = 'C:\\Test\\Mom\u2019\u2019s data'");
   assert.ok(set > 0, "the data folder is set, quoted for PowerShell");
   assert.ok(set < own.indexOf("Start-Process -FilePath (Join-Path $app 'Bagman.exe')"), "before Bagman reopens");
   assert.doesNotMatch(u.applyScript(base), /BAGMAN_DESKTOP_DATA/);
   assert.doesNotMatch(u.applyScript({ ...base, dataDir: null }), /BAGMAN_DESKTOP_DATA/);
+});
+
+test("after the swap, the installer waits for the new version's started marker and puts the last version back without it", () => {
+  const marker = "C:\\Users\\O'Neil\\AppData\\Roaming\\Bagman\\updates\\started-0.6.0.ok";
+  const s = u.applyScript({ appDir: "C:\\Apps\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.6.0", pid: 4242, logFile: "C:\\x\\update.log", marker });
+  assert.ok(s.includes("$ok = 'C:\\Users\\O''Neil\\AppData\\Roaming\\Bagman\\updates\\started-0.6.0.ok'"), "the marker's path, quoted");
+  const clear = s.indexOf("Remove-Item -LiteralPath $ok");
+  const open = s.indexOf("Start-Process -FilePath (Join-Path $app 'Bagman.exe')");
+  const waits = s.indexOf("Test-Path -LiteralPath $ok");
+  assert.ok(clear > 0 && clear < open && open < waits, "an old marker goes before the new version opens, then the wait");
+  assert.match(s, /\$updated = \$true/);
+  assert.ok(s.indexOf("$updated = $true") > s.indexOf("Rename-Soon $new $leaf"), "only once both folders are swapped");
+  assert.match(s, /if \(\$updated\) \{\s+\$up = \$false\s+for \(\$i = 0; \$i -lt 180 -and -not \$up; \$i\+\+\) \{ Start-Sleep 1; \$up = Test-Path -LiteralPath \$ok \}/);
+  const back = s.slice(waits);
+  assert.match(back, /Say "update to \$ver failed: the new version didn't start within 180 seconds/, "said the way outcome() reads it");
+  assert.match(back, /\$_\.Path\.StartsWith\("\$app\\", \[StringComparison\]::OrdinalIgnoreCase\) \} \| Stop-Process -Force/, "the new version's processes are closed, and only those");
+  assert.match(back, /Rename-Item -LiteralPath \$app -NewName \(Split-Path -Leaf \$bad\)[\s\S]*Rename-Soon \$old \$leaf[\s\S]*Start-Process -FilePath \(Join-Path \$app 'Bagman\.exe'\)/, "kept aside, the last version back, opened");
+  assert.equal(u.outcome({ pending: { version: "0.6.0", from: "0.5.1" }, current: "0.5.1", logText: "t started 0.6.0\nt update to 0.6.0 failed: the new version didn't start within 180 seconds, so the last version was put back\n" }).reason, "the new version didn't start within 180 seconds, so the last version was put back");
+  assert.throws(() => u.applyScript({ appDir: "C:\\A", zip: "z", sha256: sha, version: "0.6.0", pid: 1, logFile: "l" }), /marker/);
+  // The marker the app leaves is the one the installer waits for.
+  const dir = mkdtempSync(join(tmpdir(), "bagman-mark-"));
+  u.markStarted(dir, "0.6.0");
+  assert.ok(existsSync(u.markerFile(dir, "0.6.0")));
+  assert.equal(u.markerFile(dir, "0.6.0"), join(dir, "updates", "started-0.6.0.ok"));
+  const main = readFileSync(join(__dirname, "..", "main.cjs"), "utf8");
+  assert.match(main, /marker: updater\.markerFile\(dataDir, v\)/, "the app tells the installer where to look");
+  assert.match(main, /updater\.markStarted\(dataDir, app\.getVersion\(\)\)/, "and leaves it once it's running");
+  const ready = main.slice(main.indexOf("app.whenReady()"));
+  assert.ok(ready.indexOf("updater.markStarted(") > 0 && ready.indexOf("updater.markStarted(") < ready.indexOf("await start()"), "as soon as it's open, before the database and its migrations, which can outlast the wait");
+});
+
+test("a locked folder never leaves the app's path empty or Bagman closed: every rename retries, and whatever is there opens", () => {
+  const s = u.applyScript({ appDir: "C:\\Apps\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.6.0", pid: 4242, logFile: "C:\\x\\update.log", marker: "C:\\x\\started-0.6.0.ok" });
+  // One retry loop, 20 tries a second apart, the last failure passed on.
+  assert.match(s, /function Rename-Soon\(\$from, \$name\) \{ for \(\$i = 0; \$i -lt 20; \$i\+\+\) \{ try \{ Rename-Item -LiteralPath \$from -NewName \$name; return \} catch \{ if \(\$i -eq 19\) \{ throw \}; Start-Sleep 1 \} \} \}/);
+  assert.ok(s.indexOf("function Rename-Soon") < s.indexOf("Rename-Soon $app"), "defined before it's used");
+  // Every rename but the new version's own (which has its loop, closing the new version between tries) goes through it.
+  const bare = [...s.matchAll(/Rename-Item -LiteralPath (\$\w+)/g)].map((m) => m[1]);
+  assert.deepEqual(bare, ["$from", "$app"], "no single-try renames left");
+  assert.match(s, /Rename-Soon \$app \(Split-Path -Leaf \$old\)\s+\$swapped = \$true\s+Rename-Soon \$new \$leaf/);
+
+  // A failed install: the last version goes back with retries; if it can't, the new one goes in so one copy is there.
+  const failed = s.slice(s.indexOf("} catch {\n  Say \"update to $ver failed: $_\""), s.indexOf('Say "opening Bagman"'));
+  assert.match(failed, /try \{ Rename-Soon \$old \$leaf; Say 'put the last version back' \} catch \{[^\n]*Rename-Soon \$new \$leaf/);
+  assert.ok(failed.indexOf("Rename-Soon $new $leaf") < failed.indexOf("Remove-Item -LiteralPath $new"), "the new folder is removed only if it wasn't used");
+
+  // No started marker: the last version back with retries, else the new folder back; then whatever is there opens,
+  // even when the first move (the new version's folder aside) never worked.
+  const back = s.slice(s.indexOf("$bad = Join-Path"));
+  assert.match(back, /try \{ Rename-Soon \$old \$leaf; Say 'put the last version back' \} catch \{ [^\n]*Rename-Soon \$bad \$leaf; Say 'kept the new version instead' \}/);
+  const outer = back.indexOf(`} catch { Say "couldn't put the last version back: $_" }\n`);
+  assert.ok(outer > 0, "one catch around the whole put-back");
+  assert.match(back.slice(outer), /^\} catch \{[^\n]*\}\n(\s*#[^\n]*\n)?\s*try \{ Start-Process -FilePath \(Join-Path \$app 'Bagman\.exe'\) \} catch/, "the relaunch is after it, so it runs whatever failed");
 });

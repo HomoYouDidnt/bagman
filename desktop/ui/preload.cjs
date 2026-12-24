@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("bagmanDesktop", {
   info: () => ipcRenderer.invoke("desktop:info"),
   startFresh: () => ipcRenderer.invoke("desktop:start-fresh"),
   retry: () => ipcRenderer.invoke("desktop:retry"),
+  restore: () => ipcRenderer.invoke("desktop:restore"),
   openLog: () => ipcRenderer.invoke("desktop:open-log"),
   onStatus: (fn) => ipcRenderer.on("desktop:status", (_e, text) => fn(String(text))),
   updates: {

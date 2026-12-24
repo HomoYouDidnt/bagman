@@ -43,15 +43,16 @@ test("export, wipe, import gives back the same rows", async () => {
   assert.deepEqual(await snapshot(), before);
 });
 
-test("one backup a day, oldest dropped, and a file restores", async () => {
+test("one backup a day, oldest dropped (but not the month's first), and a file restores", async () => {
   const bdir = join(dir, "backups");
   const p1 = await dailyBackup(db.pool, bdir, { now: new Date("2026-12-09T12:00:00Z") });
   assert.ok(p1);
   assert.equal(await dailyBackup(db.pool, bdir, { now: new Date("2026-12-09T18:00:00Z") }), null);
   for (let d = 10; d <= 25; d++) await dailyBackup(db.pool, bdir, { now: new Date(`2026-12-${d}T12:00:00Z`) });
   const files = readdirSync(bdir);
-  assert.equal(files.length, 14);
-  assert.ok(!files.includes("bagman-2026-12-09.json.gz"));
+  assert.equal(files.length, 15, "the newest 14 and the month's first");
+  assert.ok(files.includes("bagman-2026-12-09.json.gz"), "December's first is kept");
+  assert.ok(!files.includes("bagman-2026-12-10.json.gz") && !files.includes("bagman-2026-12-11.json.gz"));
   await db.pool.query("delete from public.categories where key = 'pets'");
   await restoreFile(db.pool, join(bdir, "bagman-2026-12-25.json.gz"));
   assert.equal((await db.pool.query("select count(*)::int n from public.categories where key = 'pets'")).rows[0].n, 1);
@@ -76,9 +77,12 @@ test("backups from before the rename still restore and count toward the 14 kept"
   assert.equal(await dailyBackup(db.pool, bdir, { now: new Date("2026-12-01T18:00:00Z") }), null, "today already has an old-name backup");
   const p = await dailyBackup(db.pool, bdir, { now: new Date("2026-12-02T12:00:00Z") });
   assert.ok(p.endsWith("bagman-2026-12-02.json.gz"));
+  assert.equal(readdirSync(bdir).length, 15, "the oldest is November's first, so it stays");
+  await dailyBackup(db.pool, bdir, { now: new Date("2026-12-03T12:00:00Z") });
   const files = readdirSync(bdir).sort();
-  assert.equal(files.length, 14);
-  assert.ok(!files.includes("broke-2026-11-01.json.gz"), "the oldest goes, whatever its name");
+  assert.equal(files.length, 15);
+  assert.ok(!files.includes("broke-2026-11-02.json.gz"), "the oldest goes, whatever its name");
+  assert.ok(files.includes("broke-2026-11-01.json.gz"), "except the first of its month");
   assert.equal(unpack(readFileSync(p)).app, "bagman");
   await db.pool.query("delete from public.categories where key = 'pets'");
   await restoreFile(db.pool, join(bdir, "broke-2026-12-01.json.gz"));

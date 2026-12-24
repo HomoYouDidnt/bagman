@@ -2,7 +2,6 @@ import "server-only";
 import OpenAI from "openai";
 import { aiProviders, localBase, probeLocal, type ProviderInfo } from "@/lib/llm/config";
 import { OPENROUTER_FREE } from "@/lib/llm/models";
-import { helperProviders } from "@/lib/llm/helper";
 import { keyOf, openRouterClient, openRouterInfo } from "@/lib/llm/openrouter";
 
 export type { ProviderId, ProviderInfo } from "@/lib/llm/config";
@@ -13,12 +12,10 @@ export const providers = aiProviders;
 // Ollama / LM Studio speak the OpenAI API locally; the key is ignored.
 export const localClient = () => new OpenAI({ apiKey: "local", baseURL: localBase() });
 
-// Hosted, the server has no CLIs or local models of its own: OpenRouter, or the AI apps on the person's computer through the helper.
-export const isHosted = () => process.env.BAGMAN_HOSTED === "1" || !!process.env.VERCEL;
 
-/** What this user can pick: their OpenRouter connection, plus what this computer has, or when hosted what their helper offers. */
+/** What this user can pick: their OpenRouter connection, plus the AI apps and local model on this computer. */
 export async function providersFor(userId: string, fresh = false): Promise<ProviderInfo[]> {
-  const [key, here] = await Promise.all([keyOf(userId).catch(() => null), isHosted() ? helperProviders(userId).catch(() => []) : aiProviders(fresh)]);
+  const [key, here] = await Promise.all([keyOf(userId).catch(() => null), aiProviders(fresh)]);
   return [openRouterInfo(!!key), ...here];
 }
 

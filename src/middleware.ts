@@ -3,7 +3,7 @@ import { updateSession } from "@/utils/supabase/middleware";
 
 export const middleware = (request: NextRequest) => updateSession(request);
 
-// auth/callback runs without the session refresh: clearing an old sign-in there would wipe the one the email link just made.
+// Skipped: static files, and routes that check their own caller (the desktop app's key, the AI apps' token, Google's reply).
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/plaid/webhook|auth/callback|api/agent|api/desktop|api/ai/helper|api/gmail/callback|bagman-connect|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/agent|api/desktop|api/gmail/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"],
 };

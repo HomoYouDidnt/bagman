@@ -171,6 +171,7 @@ export type TaperView = {
   pace: "under" | "ahead" | "over" | null; held: boolean; atFloor: boolean; history: MonthRow[];
   fixed: { total: number; items: { name: string; monthly: number }[] };
   thisMonth: { affirm: number; cashAdvance: number };
+  firstDate: string | null; // your oldest transaction, so "saved so far" (saved-so-far.ts) paces a first month from it
 };
 
 /** Everything the taper card shows. `firstDate`: your oldest transaction. */
@@ -213,7 +214,7 @@ export function taper(input: {
   const extra = { affirm: sum(thisMonth.filter((p) => p.affirm)), cashAdvance: sum(thisMonth.filter(isCashAdvance)) };
   const view: TaperView = {
     level, floorShare, start, baseline: base, month, allowance: null, spent: sum(thisMonth), left: null, perWeek: null, daysLeft,
-    pace: null, held: false, atFloor: false, history: [], fixed, thisMonth: extra,
+    pace: null, held: false, atFloor: false, history: [], fixed, thisMonth: extra, firstDate: input.firstDate,
   };
   if (!start || base == null) return view;
   const history = schedule(base, level, floorShare, start, flex, input.today);

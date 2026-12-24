@@ -22,17 +22,26 @@ export type LeftAccount = {
   type: string; subtype: string | null; included: boolean | null; balance: number | string | null;
   available?: number | null; // the bank's available balance, home currency: pending charges already out
   spent?: number; // a card's new charges less refunds this month (payments left out)
+  // Pending money out on the account, home currency, positive. Checking: taken off the balance when the bank gives no
+  // available balance, because the current balance usually leaves pending charges out (Plaid: available is current
+  // less pending) while the calendar already counts a pending bill as paid. A card: what's pending this month, so the
+  // cap on spent (what the card owes now) doesn't cut charges a bank's current balance doesn't hold yet.
+  pending?: number;
 };
 
 // Which accounts count, the same everywhere: included checking-type accounts (not savings) for cash, and for each
-// included credit card what went on it this month, never more than it owes now. A card in credit (negative) owes
-// nothing. null cash: no checking account to count from.
+// included credit card what went on it this month, never more than it owes now with its pending charges. A card in
+// credit (negative) owes nothing. null cash: no checking account to count from.
+// Pending, when the bank doesn't say whether its balance holds it, is counted as not in it: the lower number. A bank
+// whose current balance already holds pending reads low by the pending amount until it posts, never high.
 export function leftBalances(accounts: LeftAccount[]): { cash: number | null; cards: number; cardCount: number } {
   const on = accounts.filter((a) => a.included);
   const checking = on.filter(isChecking);
-  const spent = on.filter((a) => a.type === "credit").map((a) => Math.max(0, Math.min(Number(a.balance ?? 0), a.spent ?? 0))).filter((n) => n > 0);
+  const owes = (a: LeftAccount) => Math.max(0, Number(a.balance ?? 0) + Math.max(0, a.pending ?? 0));
+  const spent = on.filter((a) => a.type === "credit").map((a) => Math.max(0, Math.min(owes(a), a.spent ?? 0))).filter((n) => n > 0);
+  const cashOf = (a: LeftAccount) => (a.available != null ? Number(a.available) : Number(a.balance ?? 0) - Math.max(0, a.pending ?? 0));
   return {
-    cash: checking.length ? round(checking.reduce((s, a) => s + Number(a.available ?? a.balance ?? 0), 0)) : null,
+    cash: checking.length ? round(checking.reduce((s, a) => s + cashOf(a), 0)) : null,
     cards: round(spent.reduce((s, n) => s + n, 0)),
     cardCount: spent.length,
   };

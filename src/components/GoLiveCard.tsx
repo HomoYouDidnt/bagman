@@ -7,8 +7,8 @@ import { createAdminClient } from "@/utils/supabase/admin";
 export async function GoLiveCard({ userId }: { userId?: string }) {
   if (!userId || !supabaseReady()) return null;
   // A bank linked twice doubles every transaction: say so first.
-  const { data: items } = await createAdminClient().from("plaid_items").select("id, institution_id, institution_name, created_at, accounts(mask, type)").eq("user_id", userId);
-  const copies = duplicateItems((items ?? []).map((i) => ({ id: i.id, institution_id: i.institution_id, created_at: i.created_at, accounts: (i.accounts ?? []) as { mask: string | null; type: string | null }[] })));
+  const { data: items } = await createAdminClient().from("plaid_items").select("id, institution_id, institution_name, created_at, accounts(mask, type, subtype)").eq("user_id", userId);
+  const copies = duplicateItems((items ?? []).map((i) => ({ id: i.id, institution_id: i.institution_id, created_at: i.created_at, accounts: (i.accounts ?? []) as { mask: string | null; type: string | null; subtype: string | null }[] })));
   if (copies.size) {
     const names = [...new Set((items ?? []).filter((i) => copies.has(i.id)).map((i) => i.institution_name ?? "A bank"))];
     return (

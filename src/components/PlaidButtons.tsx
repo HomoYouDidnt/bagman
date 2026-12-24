@@ -57,9 +57,9 @@ export function useLinkBank(itemId?: string, { quiet = false } = {}) {
   );
   // The bank and accounts picked go along, so the server can refuse a bank that's already linked before saving a copy.
   const onSuccess = useCallback(
-    (public_token: string, meta: { institution?: { institution_id?: string } | null; accounts?: { mask?: string | null; type?: string | null }[] }) =>
+    (public_token: string, meta: { institution?: { institution_id?: string } | null; accounts?: { mask?: string | null; type?: string | null; subtype?: string | null }[] }) =>
       run(() => (itemId ? fetch("/api/plaid/sync", { method: "POST" }) : fetch("/api/plaid/exchange", { method: "POST", body: JSON.stringify({
-        public_token, institution_id: meta?.institution?.institution_id ?? null, accounts: (meta?.accounts ?? []).map((a) => ({ mask: a.mask ?? null, type: a.type ?? null })),
+        public_token, institution_id: meta?.institution?.institution_id ?? null, accounts: (meta?.accounts ?? []).map((a) => ({ mask: a.mask ?? null, type: a.type ?? null, subtype: a.subtype ?? null })),
       }) })), kind),
     [run, itemId, kind],
   );
@@ -240,7 +240,7 @@ export function TestModeNote() {
 }
 
 // Linked now: removes a second copy of a bank (the same accounts, linked again). /api/plaid/remove revokes it at Plaid.
-export function RemoveCopy({ itemId, name }: { itemId: string; name: string }) {
+export function RemoveCopy({ itemId, name, alsoRemoves }: { itemId: string; name: string; alsoRemoves?: string }) {
   const router = useRouter();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -255,7 +255,7 @@ export function RemoveCopy({ itemId, name }: { itemId: string; name: string }) {
   }
   return confirm ? (
     <span className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="text-muted">Remove this copy of {name}? The other one keeps all your transactions.</span>
+      <span className="text-muted">Remove this copy of {name}? {alsoRemoves ? `The other one keeps the accounts in both. This also removes ${alsoRemoves}, which is only in this copy.` : "The other one keeps all your transactions."}</span>
       <button className="btn text-bad" onClick={remove} disabled={busy}>{busy ? "Removing..." : "Remove copy"}</button>
       <button className="text-muted hover:text-ink" onClick={() => setConfirm(false)} disabled={busy}>Cancel</button>
       {err && <span className="text-bad">{err}</span>}

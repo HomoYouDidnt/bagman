@@ -1,14 +1,17 @@
 // Daily backups: every table of Bagman's (public schema) plus who can sign in (auth.users), as one gzipped JSON file,
 // and restoring one.
 const { gzipSync, gunzipSync } = require("node:zlib");
-const { readdirSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, renameSync, copyFileSync, existsSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { readdirSync, readFileSync, unlinkSync, mkdirSync, renameSync, copyFileSync, existsSync, statSync } = require("node:fs");
+const { basename, dirname, join } = require("node:path");
+const { durableWrite } = require("./config.cjs");
 
 const AUTH_TABLES = ["auth.users"];
 // Backups made before the rename say app "broke" and are named broke-YYYY-MM-DD; they still restore and still count
 // toward the 14 kept. The one place the old name stays on purpose.
 const LEGACY_APP_TAGS = ["bagman", "broke"];
-const BACKUP_FILE = /^(?:bagman|broke)-(\d{4}-\d{2}-\d{2})\.json\.gz$/;
+// bagman-<day>T<hhmmss>.json.gz is a second backup that day, made by Back up now (or before an update) when today's
+// held far more transactions (dailyBackup).
+const BACKUP_FILE = /^(?:bagman|broke)-(\d{4}-\d{2}-\d{2})(?:T(\d{6}))?\.json\.gz$/;
 
 async function publicTables(client) {
   const { rows } = await client.query(
@@ -41,8 +44,13 @@ async function writableColumns(client, table) {
 
 // Replaces what's in the database with the file's rows. Run by the database owner, after the app's migrations.
 // Only columns both sides have are copied, so an older backup fits a newer database.
+function checkBackup(data) {
+  if (!LEGACY_APP_TAGS.includes(data?.app) || data.format !== 1 || typeof data.tables !== "object" || !data.tables) throw new Error("That isn't a Bagman backup.");
+  return data;
+}
+
 async function importData(client, data) {
-  if (!LEGACY_APP_TAGS.includes(data?.app) || data.format !== 1 || typeof data.tables !== "object") throw new Error("That isn't a Bagman backup.");
+  checkBackup(data);
   const present = new Set([...AUTH_TABLES, ...(await publicTables(client))]);
   const tables = Object.keys(data.tables).filter((t) => present.has(t));
   const counts = {};
@@ -96,45 +104,190 @@ const pack = (data) => gzipSync(Buffer.from(JSON.stringify(data)));
 const unpack = (buf) => JSON.parse(gunzipSync(buf).toString("utf8"));
 
 // Receipt files (photos, PDFs, kept emails) aren't in the database: each backup also copies any new ones into
-// backups/receipts. They're named by their SHA-256, so a file is copied once and never changes.
+// backups/receipts. They're named by their SHA-256, so a file is copied once and never changes. A file that can't be
+// copied is logged and skipped, so one bad file can't stop the rest, or the backup.
 const RECEIPT_FILE = /^[0-9a-f]{64}\.(pdf|jpg|png|webp|heic|html)$/;
-function mirrorReceipts(from, to) {
+function mirrorReceipts(from, to, onLog = () => {}) {
   let names;
   try { names = readdirSync(from); } catch { return 0; }
   let n = 0;
   for (const f of names) {
     if (!RECEIPT_FILE.test(f) || existsSync(join(to, f))) continue;
-    mkdirSync(to, { recursive: true });
-    copyFileSync(join(from, f), join(to, `${f}.tmp`));
-    renameSync(join(to, `${f}.tmp`), join(to, f));
-    n++;
+    try {
+      mkdirSync(to, { recursive: true });
+      copyFileSync(join(from, f), join(to, `${f}.tmp`));
+      renameSync(join(to, `${f}.tmp`), join(to, f));
+      n++;
+    } catch (e) {
+      try { unlinkSync(join(to, `${f}.tmp`)); } catch {}
+      onLog(`[backup] couldn't copy receipt ${f}: ${e.code ?? e.message}`);
+    }
   }
   return n;
 }
 
-// One backup a day in dir, the newest `keep` kept. Returns the file written, or null when today's is done.
-async function dailyBackup(pool, dir, { keep = 14, now = new Date(), force = false, receipts = null } = {}) {
+// The copy of what's there now that a restore makes first. Not one of the daily 14; the newest SAFETY_KEEP are kept.
+const SAFETY_FILE = /^bagman-(\d{4}-\d{2}-\d{2})T(\d{6})-before-restore\.json\.gz$/;
+const SAFETY_KEEP = 5;
+const MONTHS_KEPT = 6;
+// A daily backup with fewer than half the transactions of an older one (that had at least this many) keeps the older
+// one from being pruned: an empty database (db/ gone, initdb'd again) would otherwise clear every good backup in 14 days.
+const DROP_MIN = 20;
+
+// Every backup in dir, newest first: { name, path, day, time, kind: "daily" | "safety" }. time: "hhmmss" (UTC) for a
+// second backup in a day or a safety copy, else null.
+function listBackups(dir) {
+  let names;
+  try { names = readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    const d = name.match(BACKUP_FILE), sf = name.match(SAFETY_FILE);
+    if (d) out.push({ name, path: join(dir, name), day: d[1], time: d[2] ?? null, kind: "daily", key: `${d[1]}T${d[2] ?? ""}` });
+    else if (sf) out.push({ name, path: join(dir, name), day: sf[1], time: sf[2], kind: "safety", key: `${sf[1]}T${sf[2]}` });
+  }
+  const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return 0; } };
+  return out.sort((a, b) => b.day.localeCompare(a.day) || mtime(b.path) - mtime(a.path) || b.key.localeCompare(a.key)).map(({ key, ...b }) => b);
+}
+
+// How many transactions a backup holds. Kept in memory by file size and time, so a file is read once.
+const counted = new Map();
+function backupTransactions(path) {
+  const st = statSync(path);
+  const was = counted.get(path);
+  if (was && was.size === st.size && was.mtimeMs === st.mtimeMs) return was.n;
+  const rows = unpack(readFileSync(path)).tables?.["public.transactions"];
+  const n = Array.isArray(rows) ? rows.length : 0;
+  counted.set(path, { size: st.size, mtimeMs: st.mtimeMs, n });
+  return n;
+}
+const knownTransactions = (path) => counted.get(path)?.n ?? null;
+
+function writeBackup(path, data) {
+  durableWrite(path, pack(data));
+  const rows = data.tables?.["public.transactions"];
+  counted.set(path, { ...statOf(path), n: Array.isArray(rows) ? rows.length : 0 });
+  return counted.get(path).n;
+}
+
+// Leftovers from a backup that was cut off (power cut, Bagman killed): run at start, before any backup.
+function cleanLeftovers(dir) {
+  let n = 0;
+  for (const [d, re] of [[dir, /\.json\.gz\.tmp$/], [join(dir, "receipts"), /\.tmp$/]]) {
+    let names = [];
+    try { names = readdirSync(d); } catch {}
+    for (const f of names) if (re.test(f)) { try { unlinkSync(join(d, f)); n++; } catch {} }
+  }
+  return n;
+}
+
+// A file that can't be deleted now (held open, EPERM) is left for the next prune; the backup just written still counts.
+function remove(b, onLog) {
+  try {
+    unlinkSync(b.path);
+    return true;
+  } catch (e) {
+    onLog(`[backup] couldn't delete old backup ${b.name}: ${e.code ?? e.message}`);
+    return false;
+  }
+}
+
+const monthIndex = (day) => Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1;
+
+// Which daily backups go: past the newest `keep`, except the first of each of the last MONTHS_KEPT months, and except
+// any that holds far more transactions than the one just made. Returns { gone, held }.
+function pruneDaily(dir, { keep, now, newCount, onLog = () => {} }) {
+  const daily = listBackups(dir).filter((b) => b.kind === "daily").reverse(); // oldest first
+  const firsts = new Set();
+  const seen = new Set();
+  for (const b of daily) {
+    const m = b.day.slice(0, 7);
+    if (seen.has(m)) continue;
+    seen.add(m);
+    if (monthIndex(now.toISOString().slice(0, 10)) - monthIndex(b.day) < MONTHS_KEPT) firsts.add(b.name);
+  }
+  const gone = [], held = [];
+  for (const b of daily.slice(0, Math.max(0, daily.length - keep))) {
+    if (firsts.has(b.name)) continue;
+    let n;
+    try { n = backupTransactions(b.path); } catch (e) {
+      // Can't tell what it holds, so it isn't the one to delete.
+      onLog(`[backup] couldn't read ${b.name} (${e.code ?? e.message}); keeping it`);
+      continue;
+    }
+    if (n >= DROP_MIN && newCount < n * 0.5) { held.push({ name: b.name, transactions: n }); continue; }
+    if (remove(b, onLog)) gone.push(b.name);
+  }
+  for (const b of listBackups(dir).filter((x) => x.kind === "safety").slice(SAFETY_KEEP)) remove(b, onLog);
+  return { gone, held };
+}
+
+// One backup a day in dir, the newest `keep` kept (plus the first of each recent month). Returns the file written,
+// or null when today's is done. The database goes first; receipts are copied after, file by file.
+// onHeld({ held, newCount }): older backups were kept back because today's has far fewer transactions.
+async function dailyBackup(pool, dir, { keep = 14, now = new Date(), force = false, receipts = null, onLog = () => {}, onHeld = () => {} } = {}) {
   mkdirSync(dir, { recursive: true });
-  if (receipts) mirrorReceipts(receipts, join(dir, "receipts"));
   const day = now.toISOString().slice(0, 10);
   const name = `bagman-${day}.json.gz`;
-  // Oldest first by date, whichever name the file has.
-  const files = () => readdirSync(dir).filter((f) => BACKUP_FILE.test(f)).sort((a, b) => a.match(BACKUP_FILE)[1].localeCompare(b.match(BACKUP_FILE)[1]) || a.localeCompare(b));
-  if (!force && files().some((f) => f.match(BACKUP_FILE)[1] === day)) return null;
+  if (!force && listBackups(dir).some((b) => b.kind === "daily" && b.day === day)) return null;
+  const data = await exportConsistent(pool);
+  let path = join(dir, name);
+  // A forced backup (Back up now, before an update) on a day that already has one doesn't replace it with one that holds
+  // far fewer transactions (the database came back empty, say): it's saved beside it, under the time.
+  if (existsSync(path)) {
+    const rows = data.tables?.["public.transactions"];
+    const n = Array.isArray(rows) ? rows.length : 0;
+    let had = null;
+    try { had = backupTransactions(path); } catch (e) { onLog(`[backup] couldn't read today's ${name} (${e.code ?? e.message}); keeping it`); }
+    if (had === null || (had >= DROP_MIN && n < had * 0.5)) {
+      path = join(dir, `bagman-${day}T${now.toISOString().slice(11, 19).replace(/:/g, "")}.json.gz`);
+      if (had !== null) onLog(`[backup] today's ${name} has ${had} transactions, far more than this one (${n}); kept it and saved this one as ${basename(path)}`);
+    }
+  }
+  const newCount = writeBackup(path, data);
+  const { held } = pruneDaily(dir, { keep, now, newCount, onLog });
+  if (held.length) {
+    onLog(`[backup] kept ${held.length} older backup(s) with far more transactions than today's (${newCount}): ${held.map((h) => `${h.name} ${h.transactions}`).join(", ")}`);
+    onHeld({ held, newCount });
+  }
+  if (receipts) mirrorReceipts(receipts, join(dir, "receipts"), onLog);
+  return path;
+}
+
+const statOf = (p) => { const st = statSync(p); return { size: st.size, mtimeMs: st.mtimeMs }; };
+
+async function exportConsistent(pool) {
   const client = await pool.connect();
-  let data;
   try {
     await client.query("begin isolation level repeatable read read only"); // one consistent moment
-    data = await exportData(client);
+    const data = await exportData(client);
     await client.query("commit");
+    return data;
   } finally {
     client.release();
   }
-  const path = join(dir, name);
-  writeFileSync(`${path}.tmp`, pack(data), { mode: 0o600 });
-  renameSync(`${path}.tmp`, path);
-  for (const old of files().slice(0, -keep)) unlinkSync(join(dir, old));
+}
+
+// A copy of what's in the database now, before a restore replaces it. Named so it's never one of the daily 14.
+async function safetyBackup(pool, dir, now = new Date()) {
+  mkdirSync(dir, { recursive: true });
+  const iso = now.toISOString();
+  const path = join(dir, `bagman-${iso.slice(0, 10)}T${iso.slice(11, 19).replace(/:/g, "")}-before-restore.json.gz`);
+  writeBackup(path, await exportConsistent(pool));
   return path;
+}
+
+// Said at most once a day when no backup has worked for `days` days. told: the day it was last said.
+function overdueNote({ lastBackup, backupFailingSince, told } = {}, now = new Date(), days = 3) {
+  const since = Date.parse(lastBackup ?? backupFailingSince ?? "");
+  if (!Number.isFinite(since) || now - since < days * 864e5) return null;
+  const today = now.toISOString().slice(0, 10);
+  if (told === today) return null;
+  const when = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return {
+    day: today,
+    title: `Bagman hasn't backed up for ${Math.floor((now - since) / 864e5)} days`,
+    body: `${lastBackup ? `The last backup that worked was on ${when(since)}.` : "No backup has worked yet."} Bagman keeps trying every few hours. The log says why it fails.`,
+  };
 }
 
 // receipts: the data folder's receipts/; files the backup folder has and it doesn't are put back.
@@ -148,4 +301,4 @@ async function restoreFile(pool, path, { receipts = null } = {}) {
   }
 }
 
-module.exports = { exportData, importData, dailyBackup, restoreFile, mirrorReceipts, pack, unpack };
+module.exports = { checkBackup, exportData, importData, dailyBackup, restoreFile, mirrorReceipts, pack, unpack, listBackups, backupTransactions, knownTransactions, cleanLeftovers, safetyBackup, overdueNote, BACKUP_FILE, SAFETY_FILE };

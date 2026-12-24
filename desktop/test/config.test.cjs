@@ -50,3 +50,54 @@ test("start at sign-in: on by default, turned on once for an older install, then
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A keys file that can't be unlocked used to throw before any window, and deleting it made new keys that can't open
+// the database that's there.
+test("keys that can't be unlocked, or are missing beside a database: a clear error, nothing new made, nothing secret said", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bagman-keys-"));
+  try {
+    const made = { jwtSecret: "made-up-jwt-" + "q".repeat(40), dbPassword: "made-up-db-pw-zz", authenticatorPassword: "made-up-auth-pw" };
+    const locked = { available: true, encrypt: (t) => Buffer.from(t), decrypt: () => { throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString."); } };
+    writeFileSync(join(dir, "secrets.bin"), Buffer.from(JSON.stringify(made)));
+    assert.throws(() => loadSecrets(dir, locked), (e) => e.code === "SECRETS_LOCKED" && /Windows locks it to the account/.test(e.message));
+    assert.equal(readFileSync(join(dir, "secrets.bin"), "utf8"), JSON.stringify(made), "the file is left as it was");
+    assert.equal(require("node:fs").existsSync(join(dir, "secrets.json")), false, "no new keys");
+    // A file that decrypts to something that isn't JSON: the parse error quotes what it read, so it's not passed on.
+    const garbled = { ...locked, decrypt: () => `{"dbPassword": made-up-db-pw-zz` };
+    assert.throws(() => loadSecrets(dir, garbled), (e) => e.code === "SECRETS_LOCKED" && !e.message.includes("made-up-db-pw"));
+    // No keys file, but a database: no new password is made for it.
+    require("node:fs").rmSync(join(dir, "secrets.bin"));
+    require("node:fs").mkdirSync(join(dir, "db"));
+    writeFileSync(join(dir, "db", "PG_VERSION"), "16\n");
+    assert.throws(() => loadSecrets(dir, null), (e) => e.code === "SECRETS_MISSING" && /new keys can't open it/.test(e.message));
+    assert.deepEqual(require("node:fs").readdirSync(dir).sort(), ["db"], "nothing written");
+    // With no database yet, a first start still makes its keys.
+    require("node:fs").rmSync(join(dir, "db"), { recursive: true });
+    assert.equal(typeof loadSecrets(dir, null).dbPassword, "string");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("settings are flushed to the disk before they take the real name", () => {
+  const fs = require("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "bagman-fsync-"));
+  const seen = [];
+  const { fsyncSync, renameSync, openSync } = fs;
+  const fds = new Map();
+  fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); fds.set(fd, String(p)); return fd; };
+  fs.fsyncSync = (fd) => { seen.push(["fsync", fds.get(fd)]); return fsyncSync(fd); };
+  fs.renameSync = (a, b) => { seen.push(["rename", String(a)]); return renameSync(a, b); };
+  try {
+    const path = require.resolve("../lib/config.cjs");
+    delete require.cache[path];
+    const fresh = require(path);
+    fresh.saveSettings(dir, { ...fresh.DEFAULTS, syncHours: 8 });
+    const tmp = join(dir, "settings.json.tmp");
+    assert.deepEqual(seen, [["fsync", tmp], ["rename", tmp]]);
+    assert.equal(fresh.loadSettings(dir).syncHours, 8);
+  } finally {
+    Object.assign(fs, { fsyncSync, renameSync, openSync });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

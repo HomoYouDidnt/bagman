@@ -1,13 +1,14 @@
 // Bagman as a desktop app: one window, a tray icon, and everything Bagman needs started and stopped for you.
 // Closing the window keeps Bagman in the tray, where it syncs your banks every few hours, warns you the day before a
 // bill and backs up your data once a day. Quit from the tray to stop it.
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorage, nativeImage, powerMonitor, session } = require("electron");
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, safeStorage, nativeImage, powerMonitor, session, dialog } = require("electron");
 const { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, renameSync, watch, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { loadSettings, saveSettings, loadSecrets, loginDefault } = require("./lib/config.cjs");
 const { startServices, ANOTHER_COPY } = require("./lib/services.cjs");
 const { findPostgrest } = require("./lib/postgrest.cjs");
-const { dailyBackup } = require("./lib/backup.cjs");
+const { dailyBackup, listBackups, knownTransactions, backupTransactions, cleanLeftovers, overdueNote } = require("./lib/backup.cjs");
+const { restoreBackup, undoCutShortRestore, migrationNames } = require("./lib/restore.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
 const { renameEnvKeys } = require("./lib/legacy-names.cjs");
 const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote } = require("./lib/tick.cjs");
@@ -47,6 +48,13 @@ let updateReady = null; // { manifest, zip } once a signed update is downloaded 
 let updateChecking = false;
 let updateTimer = null;
 let updateError = null; // why the last check failed, for the Improve Bagman page
+let startError = null; // what the start page shows when Bagman couldn't start (also asked for once the page loads)
+let canRestore = false; // the start page offers Restore a backup: the database wouldn't start and there are backups
+let restoring = false;
+let restoreServices = null; // what a restore under way has started, so Quit can stop it (services is null until it ends)
+let dbMissing = false; // this start found the db folder gone but backups there (lib/db.cjs)
+let updateDone = null; // the update outcome to say once this start has finished (checkLastUpdate)
+let backupChain = Promise.resolve(); // backups and restores run one at a time
 
 // ---- log: one file in the data folder, kept under 5 MB. Keys and tokens are never written to it.
 function log(line) {
@@ -184,28 +192,72 @@ function guardPopup(wc) {
 }
 
 // ---- starting and stopping
+// The keys file, read once. If it can't be read, Bagman shows why instead of starting (and makes no new keys).
+function readKeys() {
+  if (secrets) return true;
+  try {
+    secrets = loadSecrets(dataDir, crypt());
+    return true;
+  } catch (e) {
+    log(`[desktop] couldn't read the keys file (${e?.code ?? "unknown"})`); // never what's in it
+    showStartError(e?.code ? e.message : "Bagman couldn't read its keys file. Bagman changed nothing. The log in the data folder says more.");
+    return false;
+  }
+}
+
+function showStartError(text) {
+  startError = text;
+  say(`error:${text}`);
+  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+  buildTray();
+}
+
+const startServicesNow = (opts = {}) => startServices({ dataDir, appDir, binDirs, settings, secrets, execPath: process.execPath, log, say, ...opts });
+
 async function start() {
   if (!settings.mode) return; // the start page asks first
+  if (!readKeys()) return;
   say("Starting…");
+  startError = null;
+  canRestore = false;
   try {
-    services = await startServices({ dataDir, appDir, binDirs, settings, secrets, execPath: process.execPath, log, say });
-    log(`[desktop] running in ${services.mode} mode at ${services.siteUrl}`);
-    await runCarryOver(services.pool, dataDir, log); // one-time rules and loans from the old install, if the update left them
-    win.loadURL(signInUrl("/"));
-    if (process.env.BAGMAN_DESKTOP_SHOTS) smokeShots(process.env.BAGMAN_DESKTOP_SHOTS);
-    watchKeys();
-    const gap = offGap(settings.lastTick, Date.now(), settings.syncHours);
-    offSince = gap ? { gap, lastTick: settings.lastTick } : null;
-    if (gap) log(`[desktop] was closed ${Math.round(gap / 3600e3)} h since the last sync; syncing now`);
-    scheduleTicks(offSince ? 5 * 1000 : 60 * 1000);
-    buildTray();
+    // A restore that was cut short (Bagman closed partway, a power cut) is undone before db/ is opened.
+    const undone = await undoCutShortRestore({ dataDir, log });
+    if (undone?.undone) notify("Bagman undid a restore that was cut short", "Bagman was closed while it was restoring a backup, so it put your data back as it was before that restore. You can restore the backup again from the tray.");
+    await afterStart(await startServicesNow());
   } catch (e) {
     log(`[desktop] start failed: ${e?.stack ?? e}`);
     services = null;
     secondCopy = e?.code === ANOTHER_COPY;
-    say(`error:${e?.message ?? "Bagman couldn't start."}`);
-    if (!win.isVisible()) win.show();
+    canRestore = e?.stage === "db" && listBackups(backupsDir()).length > 0;
+    showStartError(e?.message ?? "Bagman couldn't start.");
   }
+}
+
+// Everything after the services are up, for a normal start and after a restore.
+async function afterStart(s, { quiet = false } = {}) {
+  services = s;
+  startError = null;
+  canRestore = false;
+  const migrationsFailed = services.migrations?.ok === false;
+  finishUpdate(migrationsFailed); // said before "running", the order the Windows update check reads the log in
+  log(`[desktop] running in ${services.mode} mode at ${services.siteUrl}`);
+  await runCarryOver(services.pool, dataDir, log); // one-time rules and loans from the old install, if the update left them
+  win.loadURL(signInUrl("/"));
+  if (process.env.BAGMAN_DESKTOP_SHOTS) smokeShots(process.env.BAGMAN_DESKTOP_SHOTS);
+  watchKeys();
+  const gap = offGap(settings.lastTick, Date.now(), settings.syncHours);
+  offSince = gap ? { gap, lastTick: settings.lastTick } : null;
+  if (gap) log(`[desktop] was closed ${Math.round(gap / 3600e3)} h since the last sync; syncing now`);
+  scheduleTicks(offSince ? 5 * 1000 : 60 * 1000);
+  dbMissing = !!services.dbMissing;
+  buildTray();
+  if (migrationsFailed && !quiet && !updateNoted) notify("Bagman couldn't update its database", "Parts of Bagman may not work right. A backup from before is in your backups folder, and the log says what went wrong.", null, openLog);
+  if (dbMissing) {
+    log("[desktop] the database folder was missing; started an empty one. Backups are there to restore.");
+    notify("Your Bagman data may be missing", "Bagman's database folder was gone, so it started an empty one. Your backups are still there: click here, or choose Restore a backup in the tray menu.", null, chooseRestore);
+  }
+  updateNoted = false;
 }
 
 async function stop() {
@@ -291,18 +343,55 @@ async function tick({ sync = true, manual = false } = {}) {
     tickRunning = false;
   }
   await backup().catch((e) => log(`[backup] failed: ${e?.message}`));
+  backupWarning();
   saveSettings(dataDir, settings);
   buildTray();
 }
 
-async function backup({ force = false } = {}) {
-  if (!services?.pool) return null;
-  const path = await dailyBackup(services.pool, join(dataDir, "backups"), { force, receipts: join(dataDir, "receipts") });
-  if (path) {
-    settings.lastBackup = new Date().toISOString();
-    log(`[backup] wrote ${path}`);
-  }
-  return path;
+const backupsDir = () => join(dataDir, "backups");
+
+// One at a time: a backup, a forced one and a restore never write at once.
+function oneAtATime(fn) {
+  const run = backupChain.then(fn);
+  backupChain = run.catch(() => {});
+  return run;
+}
+
+function backup({ force = false } = {}) {
+  return oneAtATime(async () => {
+    if (!services?.pool || restoring) return null;
+    let path;
+    try {
+      path = await dailyBackup(services.pool, backupsDir(), { force, receipts: join(dataDir, "receipts"), onLog: log, onHeld: heldNote });
+    } catch (e) {
+      settings.backupFailingSince ??= new Date().toISOString();
+      throw e;
+    }
+    if (path) {
+      settings.lastBackup = new Date().toISOString();
+      settings.backupFailingSince = null;
+      log(`[backup] wrote ${path}`);
+    }
+    return path;
+  });
+}
+
+// Older backups kept back from pruning: said once. The oldest one kept names the drop; it stays the same while more
+// of the older backups are kept back day by day.
+function heldNote({ held, newCount }) {
+  const key = held[0].name;
+  if (settings.pruneHeld === key) return;
+  settings.pruneHeld = key;
+  const most = Math.max(...held.map((h) => h.transactions));
+  notify("Bagman kept your older backups", `Today's backup has ${newCount} transactions, far fewer than an older one (${most}), so the older ones stay. If your data is missing, click here or choose Restore a backup in the tray menu.`, null, chooseRestore);
+}
+
+// No backup has worked for three days: said once a day.
+function backupWarning() {
+  const n = overdueNote({ ...settings, told: settings.notified?.["backup-overdue"] });
+  if (!n) return;
+  settings.notified = { ...settings.notified, "backup-overdue": n.day };
+  notify(n.title, n.body, null, openLog);
 }
 
 // ---- updates from GitHub Releases (lib/updater.cjs): signed, checked, applied only when the person says so
@@ -387,7 +476,7 @@ async function applyUpdate() {
   const script = join(dir, `apply-${v}.ps1`);
   const launcher = join(dir, "launch-update.ps1");
   // With a byte-order mark, Windows PowerShell reads the scripts as UTF-8, so a name like José in a path survives.
-  writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile, dataDir: process.env.BAGMAN_DESKTOP_DATA || null }), "utf8");
+  writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile, dataDir: process.env.BAGMAN_DESKTOP_DATA || null, marker: updater.markerFile(dataDir, v) }), "utf8");
   writeFileSync(launcher, "\ufeff" + updater.launchScript({ applyFile: script }), "utf8");
   let from = 0;
   try { from = statSync(logFile).size; } catch {}
@@ -418,24 +507,44 @@ function runPowerShell(file, timeout) {
   });
 }
 
-// After a restart for an update: says whether the version really changed, and tidies the installer's task.
+// After a restart for an update: says whether the version really changed, and tidies the installer's task. When
+// the new version is running, that's said once its start has finished (finishUpdate): the installer is waiting for
+// that start, and a database update that failed changes what's said.
 function checkLastUpdate() {
   const pending = settings.pendingUpdate;
   if (!pending) return;
   let logText = "";
   try { logText = readFileSync(join(logDir, "update.log"), "utf8").slice(-20000); } catch {}
   const r = updater.outcome({ pending, current: app.getVersion(), logText });
+  if (r?.ok) {
+    updateDone = r; // pendingUpdate stays until this start finishes: if it never does, the last version reports it
+    return;
+  }
   delete settings.pendingUpdate;
   if (!r) return saveSettings(dataDir, settings);
   settings.lastUpdateResult = { ...r, at: new Date().toISOString() };
   saveSettings(dataDir, settings);
-  if (r.ok) {
-    log(`[update] now on ${r.version} (was ${r.from})`);
-    notify(`Bagman updated to ${r.version}`, "Your data is as you left it.");
-  } else {
-    log(`[update] still on ${app.getVersion()}; ${r.version} didn't install: ${r.reason}`);
-    notify(`The update to ${r.version} didn't install`, `You're still on ${app.getVersion()}, and your data is fine. ${r.reason[0].toUpperCase()}${r.reason.slice(1)}.`);
-  }
+  log(`[update] still on ${app.getVersion()}; ${r.version} didn't install: ${r.reason}`);
+  notify(`The update to ${r.version} didn't install`, `You're still on ${app.getVersion()}, and your data is fine. ${r.reason[0].toUpperCase()}${r.reason.slice(1)}.`);
+  tidyUpdate();
+}
+
+let updateNoted = false; // this start's failed database update was already said in the update's own note
+function finishUpdate(migrationsFailed) {
+  const r = updateDone;
+  if (!r) return;
+  updateDone = null;
+  updateNoted = migrationsFailed;
+  delete settings.pendingUpdate;
+  settings.lastUpdateResult = { ...r, at: new Date().toISOString(), ...(migrationsFailed ? { migrations: "failed" } : {}) };
+  saveSettings(dataDir, settings);
+  log(`[update] now on ${r.version} (was ${r.from})${migrationsFailed ? "; its database update failed" : ""}`);
+  if (migrationsFailed) notify(`Bagman updated to ${r.version}, but its database didn't`, "Parts of Bagman may not work right. The backup from just before the update is in your backups folder, and the log says what went wrong.", null, openLog);
+  else notify(`Bagman updated to ${r.version}`, "Your data is as you left it.");
+  tidyUpdate();
+}
+
+function tidyUpdate() {
   if (process.platform === "win32") {
     const tidy = join(dataDir, "updates", "tidy-update.ps1");
     try {
@@ -450,14 +559,141 @@ function openPage(path) {
   if (services) win.loadURL(`${services.siteUrl}${path}`);
 }
 
-function notify(title, body, path) {
+// onClick, when given, runs instead of opening a page.
+function notify(title, body, path, onClick) {
+  log(`[notice] ${title}`);
   if (!Notification.isSupported()) return;
   const n = new Notification({ title, body, icon: icon("icon.png"), silent: false });
   n.on("click", () => {
+    if (onClick) return void onClick();
     showWindow();
     if (path && services) win.loadURL(`${services.siteUrl}${path}`);
   });
   n.show();
+}
+
+const openLog = () => shell.openPath(join(logDir, "bagman.log"));
+
+// ---- restoring a backup (lib/restore.cjs): from the tray, a notice, or the start page when the database won't open
+const dayLabel = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+function backupLabel(b) {
+  const n = knownTransactions(b.path);
+  // A second backup that day (bagman-<day>T<time>, lib/backup.cjs) says when, so the two can be told apart.
+  const at = b.kind === "daily" && b.time ? new Date(`${b.day}T${b.time.slice(0, 2)}:${b.time.slice(2, 4)}:${b.time.slice(4, 6)}Z`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : null;
+  const what = b.kind === "safety" ? `${dayLabel(b.day)}, saved before a restore` : at ? `${dayLabel(b.day)}, ${at}` : dayLabel(b.day);
+  return n === null ? what : `${what} (${n.toLocaleString("en-US")} transaction${n === 1 ? "" : "s"})`;
+}
+const restoreOk = () => !restoring && (!!services?.pool || canRestore || dbMissing);
+
+// The newest 10 backups, then any other file. Counts show once known: they're read after the menu is first built.
+function restoreItems() {
+  const list = listBackups(backupsDir()).slice(0, 10);
+  return [
+    ...(list.length ? list.map((b) => ({ label: backupLabel(b), enabled: restoreOk(), click: () => confirmRestore(b.path, backupLabel(b)) })) : [{ label: "No backups yet", enabled: false }]),
+    { type: "separator" },
+    { label: "Choose a backup file…", enabled: restoreOk(), click: chooseRestoreFile },
+  ];
+}
+let countsRead = false;
+function readCountsSoon() {
+  if (countsRead) return;
+  countsRead = true;
+  setTimeout(() => {
+    for (const b of listBackups(backupsDir()).slice(0, 10)) {
+      try { backupTransactions(b.path); } catch (e) { log(`[backup] couldn't read ${b.name}: ${e.code ?? e.message}`); }
+    }
+    buildTray();
+  }, 3000);
+}
+
+// From a notice or the start page: the same list, by the window.
+function chooseRestore() {
+  showWindow();
+  Menu.buildFromTemplate(restoreItems()).popup({ window: win });
+}
+
+async function chooseRestoreFile() {
+  const r = await dialog.showOpenDialog(win && !win.isDestroyed() && win.isVisible() ? win : undefined, {
+    title: "Choose a Bagman backup",
+    defaultPath: backupsDir(),
+    properties: ["openFile"],
+    filters: [{ name: "Bagman backups", extensions: ["gz"] }],
+  });
+  if (!r.canceled && r.filePaths[0]) confirmRestore(r.filePaths[0], require("node:path").basename(r.filePaths[0]));
+}
+
+async function confirmRestore(file, label) {
+  if (!restoreOk()) return;
+  const running = !!services?.pool;
+  const { response } = await dialog.showMessageBox(win && !win.isDestroyed() && win.isVisible() ? win : undefined, {
+    type: "warning",
+    buttons: ["Restore", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: "Restore a backup",
+    message: `Restore the backup from ${label}?`,
+    detail: running
+      ? "Your current data will be replaced by what's in this backup. First Bagman saves a backup of your current data, so you can go back to it (Restore a backup, \"saved before a restore\"). Bagman restarts while it does this."
+      : "Bagman can't open your database right now. Its database folder will be kept as it is, beside a new one filled from this backup, so nothing is deleted. Bagman restarts while it does this.",
+  });
+  if (response === 0) await doRestore(file, label);
+}
+
+async function doRestore(file, label) {
+  if (restoring) return;
+  restoring = true;
+  buildTray();
+  clearTimeout(tickTimer);
+  showWindow();
+  await win.loadFile(join(__dirname, "ui", "start.html")).catch(() => {});
+  say(`Restoring the backup from ${label}…`);
+  log(`[restore] restoring ${file}`);
+  try {
+    const r = await oneAtATime(() =>
+      restoreBackup({
+        file,
+        dataDir,
+        migrations: migrationNames(appDir),
+        pool: services?.pool ?? null,
+        stop,
+        start: async ({ migrateOnly }) => {
+          if (!readKeys()) throw new Error(startError);
+          restoreServices = await startServicesNow({ migrateOnly });
+          return restoreServices;
+        },
+        log,
+      }),
+    );
+    restoreServices = null;
+    restoring = false;
+    r.services.dbMissing = false; // the new database started empty on purpose, and now holds the backup
+    await afterStart(r.services, { quiet: true });
+    log(`[restore] done: ${Object.entries(r.counts).map(([t, n]) => `${t} ${n}`).join(", ")}`);
+    buildTray();
+    notify("Backup restored", `Bagman now has your data from ${label}.${r.safety ? " What was there before is saved as a backup too." : ""}`);
+  } catch (e) {
+    restoreServices = null;
+    restoring = false;
+    log(`[restore] failed: ${e?.stack ?? e}`);
+    if (e?.refused) {
+      notify("Didn't restore", `${e.message} Nothing was changed.`, null, openLog); // nothing was stopped
+      if (!services && startError) showStartError(startError);
+    } else if (e?.services) {
+      await afterStart(e.services).catch((x) => log(`[desktop] start after the restore failed: ${x?.message}`));
+      notify("The restore didn't finish", "Bagman put your data back as it was. The log says why.", null, openLog);
+    } else if (e?.notPutBack) {
+      // The old database folder couldn't come back: starting now would open an empty database. e.message says where it is.
+      canRestore = listBackups(backupsDir()).length > 0;
+      showStartError(e.message);
+      notify("The restore didn't finish", "Bagman couldn't put your database folder back yet, so it didn't start. Your data is kept. Open Bagman to see where.", null, showWindow);
+    } else {
+      canRestore = listBackups(backupsDir()).length > 0;
+      showStartError(`The restore didn't finish, and Bagman couldn't start again: ${e?.message ?? "the log says why"}. Your old database folder is kept in Bagman's data folder.`);
+      notify("The restore didn't finish", "Bagman couldn't start again. The log says why.", null, openLog);
+    }
+    buildTray();
+  }
 }
 
 // ---- tray
@@ -468,9 +704,11 @@ function buildTray() {
   }
   tray.setToolTip(["Bagman", lastLeft].filter(Boolean).join("\n"));
   const loginOn = loginIsOn();
+  readCountsSoon();
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Open Bagman", click: showWindow },
+      ...(dbMissing ? [{ label: "Your data may be missing: restore a backup", click: chooseRestore }] : []),
       ...(lastLeft ? [{ label: lastLeft, enabled: false }] : []),
       ...(lastLinks.length
         ? lastLinks.slice(0, 5).map((l) => ({ label: l.text.length > 90 ? `${l.text.slice(0, 89)}…` : l.text, click: () => openPage("/accounts#connections") }))
@@ -478,8 +716,9 @@ function buildTray() {
       ...lastSignins.slice(0, 2).map((x) => ({ label: x.title, click: () => openPage(x.path) })),
       { type: "separator" },
       { label: tickRunning ? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: () => tick({ sync: true, manual: true }) },
-      { label: "Back up now", enabled: !!services?.pool, click: backupNow },
-      { label: "Open backups folder", click: () => { mkdirSync(join(dataDir, "backups"), { recursive: true }); shell.openPath(join(dataDir, "backups")); } },
+      { label: "Back up now", enabled: !!services?.pool && !restoring, click: backupNow },
+      { label: restoring ? "Restoring…" : "Restore a backup…", enabled: restoreOk(), submenu: restoring ? undefined : restoreItems() },
+      { label: "Open backups folder", click: () => { mkdirSync(backupsDir(), { recursive: true }); shell.openPath(backupsDir()); } },
       { type: "separator" },
       { label: "Start Bagman when I sign in to Windows", type: "checkbox", checked: loginOn, click: (item) => setStartAtLogin(item.checked) },
       {
@@ -493,7 +732,7 @@ function buildTray() {
       ] : []),
       { label: "Open the log", click: () => shell.openPath(join(logDir, "bagman.log")) },
       { type: "separator" },
-      { label: "Quit Bagman", click: quit },
+      { label: "Quit Bagman", enabled: !restoring, click: quit }, // not mid-restore: Quit would leave it half done
     ]),
   );
 }
@@ -536,7 +775,12 @@ async function backupNow() {
 
 // ---- the start page's buttons. Only the start pages (ui/*.html) may use them.
 const fromStartPage = (e) => updater.fromApp(e.senderFrame?.url, null);
-ipcMain.handle("desktop:info", (e) => (fromStartPage(e) ? { mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs) } : null));
+ipcMain.handle("desktop:info", (e) => (fromStartPage(e) ? { mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs), error: startError, canRestore: canRestore && !restoring, busy: restoring ? "Restoring your backup…" : null } : null));
+ipcMain.handle("desktop:restore", (e) => {
+  if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
+  if (canRestore) chooseRestore();
+  return {};
+});
 ipcMain.handle("desktop:start-fresh", async (e) => {
   if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
   if (!findPostgrest(binDirs)) return { error: "This copy of Bagman doesn't include its own database server." };
@@ -547,6 +791,7 @@ ipcMain.handle("desktop:start-fresh", async (e) => {
 });
 ipcMain.handle("desktop:retry", async (e) => {
   if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
+  if (restoring) return {};
   await stop();
   await start();
   return {};
@@ -589,7 +834,13 @@ async function quit() {
   clearTimeout(updateTimer);
   keyWatch?.close();
   tray?.destroy();
+  // A restore under way has its own services (main's are null until it ends): those stop too. Its marker file stays,
+  // so the next start undoes it.
+  const during = restoreServices;
+  restoreServices = null;
+  const running = services;
   await stop();
+  if (during && during !== running) await during.stop().catch((e) => log(`[desktop] stop during a restore: ${e?.message}`));
   app.exit(0);
 }
 
@@ -607,7 +858,8 @@ app.whenReady().then(async () => {
   settings = loadSettings(dataDir);
   checkLastUpdate();
   try { renameEnvKeys(dataDir, log); } catch (e) { log(`[desktop] couldn't rename old setting names: ${e.code ?? e.message}`); }
-  secrets = loadSecrets(dataDir, crypt());
+  const left = cleanLeftovers(backupsDir());
+  if (left) log(`[backup] cleared ${left} half-written file(s) from a backup that was cut off`);
   // 0.5.0: on by default, once per install (a Dec 16 restart with it off left Bagman closed for five days). Only for
   // the packaged app: a run from the source folder never touches the computer's sign-in list.
   const loginTurnedOn = app.isPackaged && process.platform === "win32" && loginDefault(settings);
@@ -618,7 +870,12 @@ app.whenReady().then(async () => {
   if (settings.startAtLogin && process.platform === "win32" && app.isPackaged) refreshLoginItem();
   guardWindowRequests();
   createWindow();
+  readKeys(); // a keys file that can't be read is shown on the start page, with the tray still there
   buildTray();
+  // The installer waits for this marker (lib/updater.cjs): this version opened, holds the single-instance lock, and has
+  // its window and tray. Left before the database starts and migrates, which can take minutes on a first start (Defender
+  // scanning the new folder); a database update that fails is said on its own.
+  try { updater.markStarted(dataDir, app.getVersion()); } catch (e) { log(`[update] couldn't leave the started marker: ${e.code ?? e.message}`); }
   // Back from sleep: catch up on a sync that was due.
   powerMonitor.on("resume", () => {
     const due = !settings?.lastTick || Date.now() - Date.parse(settings.lastTick) > settings.syncHours * 3600 * 1000;

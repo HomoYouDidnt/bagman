@@ -6,6 +6,7 @@ import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
 import { mostCommon } from "@/lib/recurring-find";
+import { savePlaidSync } from "@/lib/plaid-save";
 import { applyRules, RULE_COLS, type Rule } from "@/lib/rules";
 import { pairTransfers } from "@/lib/transfers";
 import { createAdminClient } from "@/utils/supabase/admin";
@@ -87,64 +88,18 @@ async function syncPlaid(item: PlaidItem) {
     status = data.transactions_update_status ?? "";
   }
 
-  const row = (t: Transaction) => ({
-    user_id: item.user_id,
-    account_id: accountId.get(t.account_id)!,
-    plaid_transaction_id: t.transaction_id,
-    date: t.date,
-    amount: t.amount,
-    name: t.name,
-    merchant_name: t.merchant_name ?? null,
-    logo_url: t.logo_url ?? null,
-    pending: t.pending,
-    plaid_category: t.personal_finance_category?.detailed ?? null,
-    plaid_confidence: t.personal_finance_category?.confidence_level ?? null, // migration 0023
-  });
   // The user's rules, newest first, applied on top of Plaid's category. Table missing before 0010: no rules.
   const { data: rules } = await db.from("rules").select(RULE_COLS).eq("user_id", item.user_id).order("created_at", { ascending: false });
-  // New rows get a category; modified rows leave the user's category/name/note edits alone.
-  const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / 500) }, (_, i) => xs.slice(i * 500, i * 500 + 500));
-  // A posted row replaces its pending one: keep the user's edits from the pending row.
-  type Edits = { category_id: string | null; custom_name: string | null; note: string | null; ignored: boolean; tax_deductible: boolean; tags: string[]; checked_at: string | null };
-  const pendingIds = added.map((t) => t.pending_transaction_id).filter((id): id is string => !!id);
-  const fromPending = new Map<string, Edits>();
-  for (const c of chunks(pendingIds)) {
-    const { data } = await db.from("transactions").select("plaid_transaction_id, category_id, custom_name, note, ignored, tax_deductible, tags, checked_at").eq("user_id", item.user_id).in("plaid_transaction_id", c);
-    for (const { plaid_transaction_id, ...p } of data ?? []) fromPending.set(plaid_transaction_id, { ...p, tags: p.tags ?? [] });
-  }
-  const carried = added.filter((t) => t.pending_transaction_id && fromPending.has(t.pending_transaction_id));
-  const fresh = added.filter((t) => !carried.includes(t));
-  for (const c of chunks(carried)) {
-    const { error } = await db.from("transactions").upsert(c.map((t) => ({ ...row(t), ...fromPending.get(t.pending_transaction_id!)! })), { onConflict: "plaid_transaction_id" });
-    if (error) throw error;
-    // Splits, receipts and hand-marked loan payments move to the posted row before the pending one is deleted (0046).
-    const moved = await db.rpc("carry_pending", { u: item.user_id, pairs: c.map((t) => ({ pending: t.pending_transaction_id, posted: t.transaction_id })) });
-    if (moved.error) throw moved.error;
-  }
-  for (const c of chunks(fresh)) {
-    const { error } = await db
-      .from("transactions")
-      .upsert(c.map((t) => {
-        // Every row sets the same columns: a batch with mixed keys would null out "ignored" (NOT NULL).
-        // row(t): Bagman's account id and the date, for account and day rules.
-        const r = applyRules((rules ?? []) as Rule[], row(t));
-        return { ...row(t), category_id: r.category_id ?? toCat(t.personal_finance_category), custom_name: r.custom_name ?? null, ignored: r.ignored ?? false, tags: r.tags ?? [] };
-      }), { onConflict: "plaid_transaction_id" });
-    if (error) throw error;
-  }
-  for (const c of chunks(modified)) {
-    const { error } = await db.from("transactions").upsert(c.map(row), { onConflict: "plaid_transaction_id" });
-    if (error) throw error;
-  }
-  if (removed.length) {
-    await db.from("transactions").delete().in("plaid_transaction_id", removed.map((r) => r.transaction_id));
-  }
-
-  await syncRecurring(item, accountId, toCat);
-  await fileTransferPairs(item.user_id);
-  await db.rpc("match_loan_payments_for", { u: item.user_id }); // bank payments on hand-added loans (migration 0033)
-
-  await db.from("plaid_items").update({ cursor, last_synced_at: new Date().toISOString(), status: "ok", error: null }).eq("id", item.id);
+  // New rows get a category; modified rows leave the user's category/name/note edits alone. Removed rows go; the
+  // cursor is saved last, and only when every write worked (plaid-save.ts).
+  await savePlaidSync(db, item, accountId, { added, modified, removed, cursor }, {
+    rules: (rules ?? []) as Rule[], toCat,
+    after: async () => {
+      await syncRecurring(item, accountId, toCat);
+      await fileTransferPairs(item.user_id);
+      await db.rpc("match_loan_payments_for", { u: item.user_id }); // bank payments on hand-added loans (migration 0033)
+    },
+  });
   if (status !== "HISTORICAL_UPDATE_COMPLETE") syncAgainLater(item);
   else followUps.delete(item.id);
   return { added: added.length, modified: modified.length, removed: removed.length };

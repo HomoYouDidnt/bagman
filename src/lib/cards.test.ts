@@ -36,6 +36,10 @@ const today = new Date("2026-10-22");
 const s = yearlySpend([{ date: "2026-04-25", amount: 100, key: "GROCERIES" }, { date: "2026-10-01", amount: 50, key: "MEDICAL" }], today);
 near(s.groceries, (100 * 365) / 180);
 near(s.other, (50 * 365) / 180);
+// A refund takes its bucket down, never below 0: $100 groceries less $40 back, and $30 back on dining with no dining.
+const refunded = yearlySpend([{ date: "2026-04-25", amount: 100, key: "GROCERIES" }, { date: "2026-05-02", amount: -40, key: "GROCERIES" }, { date: "2026-06-01", amount: -30, key: "FOOD_AND_DRINK" }], today);
+near(refunded.groceries, (60 * 365) / 180);
+assert.equal(refunded.dining, 0);
 
 // Caps: Blue Cash Preferred 6% on $6,000, then 1%.
 const bcp = fit(card("amex-blue-cash-preferred"), { ...zero, groceries: 10000 });

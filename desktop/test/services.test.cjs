@@ -30,3 +30,46 @@ test("another Bagman holding the gateway port: a clear message, and no database 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The start reports what the server's database update said, can bring the database to a restore's level only, says
+// when the db folder had gone missing beside backups, and marks a database that won't start. A stand-in server
+// (fixtures/fake-app) stands for Bagman's; PostgREST is the real one (BAGMAN_TEST_POSTGREST).
+const pgrst = process.env.BAGMAN_TEST_POSTGREST;
+test("the start passes on the database update's result, a restore's migration limit, and a missing db folder", { skip: !pgrst && "needs BAGMAN_TEST_POSTGREST" }, async () => {
+  const { chmodSync, mkdirSync, writeFileSync, readFileSync } = require("node:fs");
+  const { pack } = require("../lib/backup.cjs");
+  const dir = mkdtempSync(join(tmpdir(), "bagman-svc-"));
+  chmodSync(dir, 0o777);
+  const secrets = { dbPassword: "made-up-db-pw", authenticatorPassword: "made-up-auth-pw", jwtSecret: "made-up-jwt-" + "s".repeat(40) };
+  const appDir = join(__dirname, "fixtures", "fake-app");
+  const opts = { dataDir: dir, appDir, binDirs: [pgrst], settings: { mode: "embedded" }, secrets, gatewayPort: 54378 };
+  let s = null;
+  try {
+    mkdirSync(join(dir, "backups"));
+    writeFileSync(join(dir, "backups", "bagman-2026-12-20.json.gz"), pack({ app: "bagman", format: 1, tables: {} }));
+    writeFileSync(join(dir, ".env.local"), "BAGMAN_MIGRATE_ONLY=made_up_sneaky.sql\n"); // can't be set from the setup page
+    writeFileSync(join(dir, "migrations.json"), JSON.stringify({ ok: false, error: "an old start's" }));
+    s = await startServices({ ...opts, migrateOnly: ["0001_a.sql", "0002_b.sql"] });
+    assert.equal(s.dbMissing, true, "no db folder, but backups: said");
+    assert.equal(s.migrations.ok, true, "this start's word, not the old file's");
+    assert.equal(s.migrations.only, "0001_a.sql,0002_b.sql");
+    await s.restartApp({ migrateOnly: null });
+    assert.equal(s.migrations.only, null, "the restart after a restore runs every migration");
+    writeFileSync(join(dir, ".env.local"), "FAKE_MIGRATIONS=fail\n");
+    await s.restartApp();
+    assert.equal(s.migrations.ok, false);
+    assert.match(s.migrations.error, /rejected an update/);
+    await s.stop();
+    s = await startServices(opts);
+    assert.equal(s.dbMissing, false, "the next start has its database");
+    await s.stop();
+    s = null;
+    // A database that won't start is marked, so the start page can offer a restore.
+    writeFileSync(join(dir, "db", "PG_VERSION"), "1\n");
+    await assert.rejects(startServices(opts), (e) => e.stage === "db");
+    assert.ok(readFileSync(join(dir, "db", "PG_VERSION"), "utf8").startsWith("1"), "left as it was");
+  } finally {
+    await s?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,6 @@
 // Run: node src/lib/bills-calendar.test.ts
 import assert from "node:assert/strict";
-import { billsCalendar, calLoan, nextDueOn, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
+import { billsCalendar, calLoan, nextDueOn, seenFrom, shiftMonth, stale, type CalChange, type CalLoan, type CalPlanned, type CalStream } from "./bills-calendar.ts";
 import { cashForecast, everydayPace } from "./cash-forecast.ts";
 import { leftThisMonth } from "./left-this-month.ts";
 
@@ -269,6 +269,24 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   assert.equal(seenIt[0].owing, undefined);
   assert.equal(leftThisMonth({ cash: 1000, events: seenIt, today }).bills, 0);
   assert.equal(billsCalendar([{ ...phone, last_date: "2026-12-13", next_date: "2027-01-13" }], [], "2026-12", today).events[0].owing, undefined);
+  // Same size, same schedule, out and in: a transfer between two of your accounts drops out; rent out and a roommate's
+  // share in on one checking account are both real.
+  const toSavings = s({ name: "To savings", amount: 400, account_id: "chk", category: "TRANSFER_OUT" });
+  const intoSavings = s({ name: "From checking", amount: 400, is_income: true, account_id: "sav", category: "TRANSFER_IN" });
+  assert.equal(billsCalendar([toSavings, intoSavings], [], "2026-12", today).events.length, 0, "a real pair");
+  const rentOut = s({ name: "Rent", amount: 1200, account_id: "chk", category: "RENT_AND_UTILITIES" });
+  const shareIn = s({ name: "Roommate", amount: 1200, is_income: true, account_id: "chk", category: "INCOME" });
+  assert.deepEqual(billsCalendar([rentOut, shareIn], [], "2026-12", today).events.map((e) => e.name).sort(), ["Rent", "Roommate"], "one account: not a transfer");
+  assert.equal(billsCalendar([{ ...toSavings, account_id: null }, { ...intoSavings, account_id: null }], [], "2026-12", today).events.length, 0, "accounts unknown, both transfers: a pair");
+  assert.equal(billsCalendar([{ ...rentOut, account_id: null }, { ...shareIn, account_id: null }], [], "2026-12", today).events.length, 2, "accounts unknown, not transfers: both stay");
+  // Due on the 1st, paid on its day but dated Nov 30 (the day it was authorized; sync keeps that day): seen, not owed.
+  // The calendar's bank rows start 3 days before the 1st so it's in reach; a planned item still reads this month only.
+  assert.equal(seenFrom("2026-12"), "2026-11-28");
+  const first = s({ name: "Insurance", amount: 80, last_date: "2026-11-01", next_date: "2026-12-01" });
+  assert.equal(billsCalendar([first], [], "2026-12", "2026-12-02", [], [{ date: "2026-11-30", amount: 80, type: "credit" }]).events[0].owing, undefined);
+  assert.equal(billsCalendar([first], [], "2026-12", "2026-12-02").events[0].owing, true, "not in the bank at all: still owed");
+  const firstPlan: CalPlanned = { id: "fp", name: "Room share", amount: 80, income: false, day: 2, active: true };
+  assert.equal(billsCalendar([], [], "2026-12", "2026-12-02", [firstPlan], [{ date: "2026-11-30", amount: 80, type: "depository" }]).events[0].done, undefined, "planned: this month's money only");
   // Due today and not in yet: counted (it used to be assumed paid). Due three weeks ago: shown, not counted.
   assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([{ ...phone, next_date: "2026-12-14" }], [], "2026-12", today).events, today }).bills, 50);
   assert.equal(leftThisMonth({ cash: 1000, events: billsCalendar([s({ name: "Old", amount: 9, last_date: "2026-11-07", next_date: "2026-12-07", vouched: true })], [], "2026-12", "2026-12-28").events, today: "2026-12-28" }).bills, 0);

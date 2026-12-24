@@ -6,7 +6,7 @@ import { modelsFor } from "@/lib/llm/models";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // OpenRouter: each user connects their own account in one click (OAuth PKCE) and pays OpenRouter themselves.
-// It's the one AI that works when Bagman is hosted, where no CLI or local model can run.
+// It needs no app installed on the PC, only a key.
 const BASE = () => process.env.OPENROUTER_BASE || "https://openrouter.ai"; // OPENROUTER_BASE: a stand-in server for tests
 
 export function authStart(callback: string) {

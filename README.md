@@ -1,8 +1,8 @@
 # Bagman
 
-See where your money goes, get a plan for it, and ask your own AI about it. Your bank data stays in Bagman's own built-in database, on your own computer. No Supabase, no Docker, no cloud database.
+Bagman shows where your money goes, makes a plan for it, and lets you ask your own AI about it. Your bank data stays in Bagman's built-in database, on your own computer. There's no cloud database, and nothing is sent anywhere you didn't choose.
 
-Bagman started from an MIT-licensed project by NextWork; their notice is kept in `LICENSE`. Its desktop app refuses outside connections except Plaid, an AI you connect and its own update check on GitHub, which you can turn off.
+Based on broke by NextWork (MIT).
 
 ## The desktop app (Windows)
 
@@ -16,7 +16,15 @@ Before the first build, put `postgrest.exe` in `desktop/vendor/postgrest` (which
 
 Data lives in `%APPDATA%\Bagman`: the database, settings, keys (locked to your Windows sign-in), logs and daily backups.
 
-**Outside connections:** Bagman's server only talks to `plaid.com` and `openrouter.ai`; the app itself only reaches `github.com` for its update check. Anything else is refused and written to the log as `[blocked]`. To allow another host, add it to `allowHosts` in `%APPDATA%\Bagman\settings.json`.
+**Outside connections.** Bagman refuses every outside host except these, and writes anything else to the log as `[blocked]`:
+
+- `plaid.com`: bank data, Plaid Link and bank logos.
+- `openrouter.ai`: only once you connect OpenRouter. It gets the summary only (see below).
+- `oauth2.googleapis.com` and `gmail.googleapis.com`: only once you connect Gmail in Settings, to read receipts.
+- `github.com` (and GitHub's download hosts): the app's update check. Turn it off in the tray.
+- This computer and your home network: Bagman's own servers and a local model.
+
+The other bank feeds (Akahu, Enable Banking, Basiq, Belvo) need their host added first: put it in `allowHosts` in `%APPDATA%\Bagman\settings.json`. Next.js's usage reporting is off everywhere (`scripts/next.mjs` for `npm run dev`, `build` and `start`), and the Figtree font ships in the app (`src/fonts`), so no page load or build fetches it.
 
 ### Installing it (for someone you're sharing it with)
 
@@ -37,11 +45,11 @@ Every release is signed. The app holds only the public key (`desktop/build/updat
 
 Releases are built and signed by GitHub (`.github/workflows/release.yml`). Raise `version` in `desktop/package.json`, commit, and push a tag `v<version>`: the workflow runs the tests, builds the Windows zip, signs it and publishes the release with its three files.
 
-The private signing key lives only in the repository secret `BAGMAN_UPDATE_KEY`; the matching public key is `desktop/build/update-key.pem`. To make a key pair without writing the private key to a file, see `node scripts/release.mjs` (`keygen` writes it to a folder you choose, for signing by hand with `sign <file>`). Without the private key, people have to download the next version by hand. The repo has to be public for the app to read its releases without a token.
+The private signing key lives only in the repository secret `BAGMAN_UPDATE_KEY`; the matching public key is `desktop/build/update-key.pem`. To make a key pair without writing the private key to a file, see `desktop/scripts/release.mjs` (`keygen` writes it to a folder you choose, for signing by hand with `sign <file>`). Without the private key, people have to download the next version by hand. The repo has to be public for the app to read its releases without a token.
 
 ## Changing it
 
-Open the folder and tell your AI app what you want (`claude`, `codex` or `opencode`). `CLAUDE.md` holds the privacy rules. `cd desktop && npm run prepare-app && npm start` runs your changes in the app.
+Open the folder and tell your AI app what you want (`claude`, `codex` or `opencode`). `CLAUDE.md` holds the privacy rules. `npm install`, then `cd desktop && npm install && npm run prepare-app && npm start` runs the changes in the app.
 
 ## Banks
 
@@ -49,7 +57,7 @@ Plaid (US, Canada), Akahu (New Zealand), Enable Banking (UK, Europe), Basiq (Aus
 
 ## How AI stays private
 
-Every AI path goes through one gate. A cloud model gets a summary: rounded amounts, names replaced by tokens. Full detail goes only to a local model. You can turn AI off in Settings. Each answer runs with no way to change your data.
+Every AI path goes through one gate. A cloud model gets a summary: rounded amounts, names replaced by tokens. Full detail goes only to a local model, and a local model's address has to be on this computer or your home network (Bagman refuses any other). You can turn AI off in Settings. Each answer runs with no way to change your data.
 
 ## Tests
 
@@ -58,4 +66,4 @@ Every AI path goes through one gate. A cloud model gets a summary: rounded amoun
 
 ## Licence
 
-MIT. Bagman's changes are under the same licence; NextWork's notice stays in `LICENSE`.
+MIT, in `LICENSE`, which keeps NextWork's original notice. Bundled with it: PostgREST (MIT, `desktop/vendor/postgrest/LICENSE`) and the Figtree font (SIL Open Font License 1.1, `src/fonts/OFL.txt`).

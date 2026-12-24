@@ -16,6 +16,7 @@ import { EVERY, FREQS } from "../freq.ts";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a date as YYYY-MM-DD");
 const money = z.number().positive().max(9_999_999);
+const cents = z.number().min(0).max(9_999_999); // an amount that may be 0
 const name = z.string().trim().min(1).max(80);
 // A repeating charge, a loan or planned money: its id, or its name as Bagman shows it.
 const ref = z.string().trim().min(1).max(120);
@@ -131,6 +132,22 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "statement.import", title: "Import a statement", tier: "tap", ai: "open", page: "/accounts", ui: ["ImportStatement.tsx accounts", "ImportStatement.tsx transactions"],
     args: z.object({}).strict(), describe: () => "Open Accounts to import a file." }),
 
+  // Named funds: savings goals. Only numbers in Bagman change; no real money moves.
+  def({ id: "fund.add", title: "Add a fund", tier: "tap", ai: "run", page: "/funds", ui: [],
+    args: z.object({ name, target: money, saved: cents.optional(), account: ref.optional() }).strict(),
+    describe: (a) => `Add a fund called ${a.name} with a ${amt(a.target)} target${a.saved ? `, ${amt(a.saved)} already put aside` : ""}${a.account ? `, counting the balance of ${a.account}` : ""}. No real money moves.` }),
+  def({ id: "fund.edit", title: "Change a fund", tier: "tap", ai: "run", page: "/funds", ui: [],
+    args: z.object({ fund: ref, name: name.optional(), target: money.optional(), saved: cents.optional(), account: ref.nullable().optional(), sort: z.number().int().min(0).max(10000).optional() }).strict()
+      .refine((a) => a.name || a.target != null || a.saved != null || a.account !== undefined || a.sort != null, "Say what to change."),
+    describe: (a) => `Change ${a.fund}: ${[a.name && `name ${a.name}`, a.target != null && `target ${amt(a.target)}`, a.saved != null && `${amt(a.saved)} put aside`, a.account === null && "stop counting an account", a.account && `count the balance of ${a.account}`, a.sort != null && `place ${a.sort + 1}`].filter(Boolean).join(", ")}. No real money moves.` }),
+  def({ id: "fund.add_money", title: "Put money toward a fund or take it out", tier: "tap", ai: "run", page: "/funds", ui: [],
+    args: z.object({ fund: ref, amount: money, take: z.boolean().optional(), month: z.string().regex(/^\d{4}-\d{2}$/, "a month as YYYY-MM").optional() }).strict()
+      .refine((a) => !(a.take && a.month), "Money taken out isn't from saved so far."),
+    describe: (a) => `${a.take ? `Take ${amt(a.amount)} out of ${a.fund}` : `Put ${amt(a.amount)} toward ${a.fund}${a.month ? ", from this month's saved so far" : ""}`}. This only changes the number in Bagman; no real money moves, so move it in your bank yourself if you want it kept apart.` }),
+  def({ id: "fund.remove", title: "Remove a fund", tier: "tap", ai: "run", page: "/funds", ui: [],
+    args: z.object({ fund: ref }).strict(),
+    describe: (a) => `Remove the fund ${a.fund} from Bagman. No real money moves.` }),
+
   // Rules, budgets, your plan and profile: Ask Bagman's own cards, which also wait for your press.
   def({ id: "rules.set", title: "Categorize by rule", tier: "tap", ai: "block", block: "rules", page: "/transactions",
     ui: ["RuleForm.tsx rules", "RuleForm.tsx transactions", "RuleOffer.tsx transactions"],
@@ -145,6 +162,8 @@ export const ACTIONS: ActionDef[] = [
     args: z.object({}).strict(), describe: () => "Open Budgets to set the spending taper's speed, floor and essential categories." }),
   def({ id: "bigalert.set", title: "Set the big-purchase alert", tier: "tap", ai: "open", page: "/settings#alerts", ui: ["BigAlertCard.tsx meta"],
     args: z.object({}).strict(), describe: () => "Open Settings, Alerts, to set your big-purchase red flag and what never counts." }),
+  def({ id: "tone.set", title: "Change how nudges are worded", tier: "tap", ai: "open", page: "/settings#alerts", ui: ["ToneCard.tsx meta"],
+    args: z.object({}).strict(), describe: () => "Open Settings, Alerts, to pick Gentle, Plain or Blunt for alerts, the taper and check-ins." }),
   def({ id: "plan.move", title: "Mark a plan step done or skipped", tier: "tap", ai: "open", page: "/plan", ui: ["MoneyPlan.tsx plan_moves", "POST /api/plan"],
     args: z.object({}).strict(), describe: () => "Open your plan." }),
   def({ id: "profile.save", title: "Save to your money profile", tier: "tap", ai: "block", block: "save", page: "/settings",
@@ -164,7 +183,7 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "keys.set", title: "Change Plaid keys or setup", tier: "typed", ai: "open", page: "/settings", ui: ["POST /api/setup/plaid-keys", "POST /api/setup/env"],
     args: z.object({}).strict(), describe: () => "Open Settings. Keys are typed by you; Ask Bagman never sees them." }),
   def({ id: "ai.settings", title: "Change what the AI can see or which AI", tier: "typed", ai: "open", page: "/settings#ai",
-    ui: ["Settings.tsx meta", "POST /api/ai/helper/pair", "POST /api/ai/openrouter/disconnect", "POST /api/models/setup", "SetupCard.tsx meta"],
+    ui: ["Settings.tsx meta", "POST /api/ai/openrouter/disconnect", "POST /api/models/setup", "SetupCard.tsx meta"],
     args: z.object({}).strict(), describe: () => "Open Settings, AI assistant. The AI can't change its own access." }),
   def({ id: "mail.connect", title: "Connect or read Gmail", tier: "typed", ai: "open", page: "/receipts", ui: ["POST /api/gmail"],
     args: z.object({}).strict(), describe: () => "Open Receipts to connect Gmail." }),

@@ -5,6 +5,7 @@ import { isStale } from "./recurring-find.ts";
 export type CalStream = {
   id: string; name: string; frequency: string; amount: number; last_date: string | null; next_date: string | null;
   is_income: boolean; active: boolean; status: string | null; category: string | null; account_type: string | null;
+  account_id?: string | null; // the account it moves on, when known: a transfer pair is two accounts
   review?: "new" | "yes" | "no"; source?: "bagman" | "bank";
   ended_on?: string | null; // you said you cancelled it on this day: nothing from then on
   vouched?: boolean; // you set its schedule or next date: it hasn't stopped, whatever the bank last saw
@@ -44,6 +45,11 @@ export type CalMonth = { month: string; events: CalEvent[]; noDay: CalLoan[]; dr
 // A payment due this many days back (or today) and not seen in the bank yet is still owed; older than that, it's
 // shown but no longer counted (a bill that skipped a month, or one paid some way Bagman can't see).
 export const OWING_DAYS = 7;
+// The money already moved that a bill can be seen in starts this many days before the 1st: a bill due on the 1st
+// that you paid on the 30th, or one paid on its day whose row carries the day it was made (sync keeps a posted row on
+// its authorized day), is still seen as paid. A bill looks back 3 days from its day, so this is as far as it reaches.
+export const SEEN_BACK = 3;
+export const seenFrom = (month: string) => addDays(`${month}-01`, -SEEN_BACK);
 // Money moving between your own accounts, or the other side of a payment, isn't a bill or income.
 const NOT_INCOME = new Set(["TRANSFER_IN", "CREDIT_CARD_PAYMENT", "LOAN_PAYMENTS", "BANK_FEES"]);
 
@@ -202,10 +208,14 @@ export function billsCalendar(streams: CalStream[], loans: CalLoan[], month: str
   const words = [...new Set(loans.map((l) => (l.pay_match ?? "").toLowerCase().trim()).filter(Boolean))];
   const planned = plannedIn.filter((p) => p.active && p.amount > 0 && p.day >= 1);
   const live = streams.filter((s) => s.active && s.status !== "TOMBSTONED" && s.review !== "new");
-  // A pair of same-sized money out and money in on the same schedule is a transfer between your own accounts.
-  // Pending ones count as partners too, so a transfer pair waiting for review is still seen as one.
+  // A pair of same-sized money out and money in on the same schedule is a transfer between your own accounts
+  // (checking to savings each payday): neither side is a bill or pay. Pending ones count as partners too, so a transfer
+  // pair waiting for review is still seen as one. Only a real pair: two different accounts, or, where an account isn't
+  // known, both filed as transfers. On one account it's two things, like rent out and a roommate's same share in.
   const pool = streams.filter((s) => s.status !== "TOMBSTONED" && (s.review === "new" || s.active));
-  const pair = (s: CalStream) => pool.some((o) => o.is_income !== s.is_income && o.frequency === s.frequency && Math.abs(o.amount - s.amount) <= Math.max(0.01, s.amount * 0.005));
+  const xfer = (s: CalStream) => s.category === "TRANSFER_IN" || s.category === "TRANSFER_OUT";
+  const twoSides = (a: CalStream, b: CalStream) => (a.account_id && b.account_id ? a.account_id !== b.account_id : xfer(a) && xfer(b));
+  const pair = (s: CalStream) => pool.some((o) => o.is_income !== s.is_income && o.frequency === s.frequency && Math.abs(o.amount - s.amount) <= Math.max(0.01, s.amount * 0.005) && twoSides(s, o));
   let dropped = 0;
   const events: CalEvent[] = [];
   const skipped = (s: CalStream) => {
@@ -255,7 +265,8 @@ export function billsCalendar(streams: CalStream[], loans: CalLoan[], month: str
     let done = false, owing = false;
     if (thisMonth && (date > today || recent(date))) {
       // Planned money moves in or out of checking or savings, never a card.
-      done = spot(p.amount, p.income, addDays(date, -10), (t) => !t.type || t.type === "depository");
+      // This month's money only, as before seenFrom reached back: last month's late payment isn't this month's.
+      done = spot(p.amount, p.income, addDays(date, -10), (t) => (!t.type || t.type === "depository") && t.date >= `${month}-01`);
       owing = !done && date <= today;
     }
     events.push({ key: `p:${p.id}:${date}`, item: `p:${p.id}`, date, name: p.name, amount: p.amount, kind: p.income ? "income" : "bill", planned: true,

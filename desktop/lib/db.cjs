@@ -4,6 +4,7 @@ const { join } = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const { Pool } = require("pg");
+const { listBackups } = require("./backup.cjs");
 
 const BOOTSTRAP = readFileSync(join(__dirname, "bootstrap.sql"), "utf8");
 
@@ -16,7 +17,9 @@ function serverFlags(tz = Intl.DateTimeFormat().resolvedOptions().timeZone) {
 
 // Starts Postgres (creating it the first time), then makes sure the Supabase parts Bagman expects are there.
 // `launch` is for tests: { pgCtl, runAs } forces the pg_ctl start that an administrator gets.
-async function startDb({ dir, port, password, authenticatorPassword, onLog = () => {}, launch } = {}) {
+// backupsDir: where backups are kept. No database but backups there means the db folder went missing: it still
+// starts (empty, so the app opens), and says so (missingWithBackups), so the person is offered a restore.
+async function startDb({ dir, port, password, authenticatorPassword, onLog = () => {}, launch, backupsDir = null } = {}) {
   const { default: EmbeddedPostgres } = await import("embedded-postgres");
   const postgresFlags = serverFlags();
   const last = [];
@@ -34,7 +37,10 @@ async function startDb({ dir, port, password, authenticatorPassword, onLog = () 
     onLog: (m) => log(String(m).trimEnd()),
     onError: (m) => log(String(m instanceof Error ? m.message : m).trimEnd()),
   });
-  if (!existsSync(join(dir, "PG_VERSION"))) await pg.initialise(); // initdb drops admin rights by itself
+  const fresh = !existsSync(join(dir, "PG_VERSION"));
+  const backupsFound = fresh && backupsDir ? listBackups(backupsDir).length : 0;
+  if (backupsFound) onLog(`no database in ${dir}, but ${backupsFound} backup(s) in ${backupsDir}; starting an empty one, and Restore a backup can bring the data back`);
+  if (fresh) await pg.initialise(); // initdb drops admin rights by itself
   if (launch || (process.platform === "win32" && (await isElevated()))) {
     onLog(launch ? "starting Postgres through pg_ctl" : "Bagman is running as an administrator; starting Postgres through pg_ctl, which drops those rights");
     const ctl = launch?.pgCtl ?? (await import("@embedded-postgres/windows-x64")).pg_ctl;
@@ -48,7 +54,7 @@ async function startDb({ dir, port, password, authenticatorPassword, onLog = () 
   // An idle connection that drops (Postgres stopping, a restart) is reported on the pool; with no listener Node treats it as a crash.
   pool.on("error", (e) => onLog(`database connection closed: ${e.message}`));
   await bootstrap(pool, authenticatorPassword);
-  return { pg, pool, url, stop: async () => { await pool.end().catch(() => {}); await stopDb(pg, { dir, onLog, pgCtl: launch?.pgCtl, runAs: launch?.runAs }); } };
+  return { pg, pool, url, missingWithBackups: backupsFound > 0, stop: async () => { await pool.end().catch(() => {}); await stopDb(pg, { dir, onLog, pgCtl: launch?.pgCtl, runAs: launch?.runAs }); } };
 }
 
 // Postgres refuses to run with administrator rights (a hijacked database server would own the computer), so when

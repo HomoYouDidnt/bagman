@@ -4,7 +4,7 @@ import { z } from "zod";
 import { profileFields } from "@/lib/advice";
 import { countryOf } from "@/lib/countries";
 import { bandLabel, creditOf, monthText } from "@/lib/credit";
-import { allRows, displayName, expandSplits, isIncome, isSpend, TXN_SELECT, type Txn } from "@/lib/data";
+import { allRows, displayName, expandSplits, isIncome, isSpend, isSpendRow, netSpend, netSpendBy, TXN_SELECT, type Txn } from "@/lib/data";
 import { cashTools } from "@/lib/llm/tools/cash";
 import { cardTools } from "@/lib/llm/tools/cards";
 import { investmentTools } from "@/lib/llm/tools/investments";
@@ -141,16 +141,15 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
       schema: z.object({ from: z.string().describe("YYYY-MM-DD"), to: z.string().describe("YYYY-MM-DD") }),
       run: async ({ from, to }) => {
         const txns = expandSplits(await allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", from).lte("date", to).order("id").range(a, b)));
-        const spend = txns.filter(isSpend);
-        const byCat: Record<string, number> = {};
-        const byMerchant: Record<string, number> = {};
-        for (const t of spend) {
-          byCat[t.category!.label] = (byCat[t.category!.label] ?? 0) + t.amount;
-          byMerchant[displayName(t)] = (byMerchant[displayName(t)] ?? 0) + t.amount;
-        }
+        // Refunds come off their own category's spending, never below 0 in a month: the same rule as the Spending page.
+        const rows = txns.filter(isSpendRow);
+        const byCat = Object.fromEntries(netSpendBy(rows, (t) => t.category?.label ?? "Other"));
+        const byMerchant = Object.fromEntries(netSpendBy(rows.filter(isSpend), displayName));
+        const refunded = rows.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
         const round = (o: Record<string, number>) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v * 100) / 100]);
         return JSON.stringify({
-          total_spent: Math.round(spend.reduce((s, t) => s + t.amount, 0) * 100) / 100,
+          total_spent: netSpend(rows),
+          refunds: Math.round(refunded * 100) / 100,
           total_income: Math.round(-txns.filter(isIncome).reduce((s, t) => s + t.amount, 0) * 100) / 100,
           by_category: round(byCat),
           top_merchants: round(byMerchant).slice(0, 15),
