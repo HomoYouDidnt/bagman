@@ -1,6 +1,6 @@
 import { Receipts, type ChargeView, type ReceiptView } from "@/components/Receipts";
 import { readerOn } from "@/lib/affirm-sync";
-import { getUser, today } from "@/lib/data";
+import { allRows, getUser, today } from "@/lib/data";
 import { displayName, ymd } from "@/lib/format";
 import { finderState, matchReceipts } from "@/lib/receipt-sync";
 import { fit } from "@/lib/receipts";
@@ -34,8 +34,8 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
     const days = open.map((r) => r.receipt_date!).sort();
     const lo = ymd(new Date(Date.parse(days[0]) - 7 * 864e5)), hi = ymd(new Date(Date.parse(days[days.length - 1]) + 10 * 864e5));
     // every account: a receipt can match any charge you can see
-    const { data: c } = await supabase.from("transactions").select(CHARGE).gt("amount", 0).gte("date", lo).lte("date", hi).order("date").limit(3000);
-    nearby = ((c ?? []) as unknown as ChargeRow[]).map((x) => ({ ...x, amount: Number(x.amount) }));
+    const c = await allRows<ChargeRow>((a, b) => supabase.from("transactions").select(CHARGE).gt("amount", 0).gte("date", lo).lte("date", hi).order("date").order("id").range(a, b));
+    nearby = c.map((x) => ({ ...x, amount: Number(x.amount) }));
   }
   const receipts: ReceiptView[] = rows.map(({ transaction, ...r }) => {
     const amount = r.amount == null ? null : Number(r.amount);

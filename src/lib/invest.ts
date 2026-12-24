@@ -123,7 +123,7 @@ export async function contributionRoom(supabase: SupabaseClient, profile: Profil
     .from("accounts")
     .select("subtype, name, investment_transactions(type, subtype, amount, date)")
     .eq("type", "investment")
-    .is("owner_label", null) // own accounts only; a partner's shared 401(k) is not the viewer's room
+    .eq("included", true) // a switched-off account isn't yours: its deposits aren't your room used
     .gte("investment_transactions.date", from);
   const accts = (data ?? []) as Acc[];
   if (tax !== "us") {

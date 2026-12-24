@@ -136,13 +136,19 @@ test("someone else signed in to the same database sees none of it", { skip: !rea
 });
 
 test("Bagman's pages open signed in, with the money on them", { skip: !ready }, async () => {
-  for (const path of ["/", "/calendar", "/debt", "/transactions", "/accounts", "/recurring", "/budgets", "/settings", "/funds", "/more"]) {
+  for (const path of ["/", "/calendar", "/debt", "/transactions", "/accounts", "/recurring", "/budgets", "/settings", "/funds", "/more", "/plan", "/spending", "/receipts"]) {
     const r = await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar }, redirect: "manual" });
     const body = await r.text();
     assert.equal(r.status, 200, `${path}: ${r.status} ${r.headers.get("location") ?? ""}\n${logs.slice(-20).join("\n")}`);
     assert.doesNotMatch(body, /Application error|Something went wrong/i, path);
     if (path === "/accounts") assert.match(body, /Test checking/, "the account added through PostgREST shows");
     if (path === "/more") assert.match(body, /href="\/funds"/, "More links to Funds");
+  }
+  // Pages cut in 0.5.2 send an old bookmark somewhere useful instead of a 404.
+  for (const [path, to] of [["/optimize", "/plan"], ["/bonuses", "/plan"], ["/cards", "/accounts"], ["/insights", "/plan"]]) {
+    const r = await fetch(`${svc.siteUrl}${path}`, { headers: { cookie: jar }, redirect: "manual" });
+    assert.ok([307, 308].includes(r.status), `${path}: ${r.status}`);
+    assert.equal(new URL(r.headers.get("location"), svc.siteUrl).pathname, to, path);
   }
   const home = await (await fetch(`${svc.siteUrl}/`, { headers: { cookie: jar } })).text();
   assert.match(home, /left this month/i, "Home shows the left-this-month number");
@@ -814,7 +820,7 @@ test("transactions export as a spreadsheet-safe CSV, and hide amounts masks ever
   assert.match(String(r.headers.get("content-disposition")), /attachment; filename="bagman-transactions-\d{4}-\d{2}-\d{2}\.csv"/);
   const csv = await r.text();
   const lines = csv.replace(/^﻿/, "").trim().split("\r\n");
-  assert.equal(lines[0], "Date,Description,Amount,Currency,Category,Account,Pending,Note,Tags");
+  assert.equal(lines[0], "Date,Description,Amount,Currency,Category,Account,Pending,Note,Tags,Switched off");
   assert.ok(lines.length > 1, csv);
   assert.ok(lines.slice(1).some((l) => /,-\d+(\.\d+)?,USD,/.test(l)), "money out is negative, in the home currency");
   assert.ok(lines.slice(1).some((l) => /Test checking/.test(l)), "rows name their account");
@@ -1278,5 +1284,206 @@ test("0.5.1 Amazon: each charge is tied to its order and box; a box nothing adds
     await q("delete from public.receipts where user_id = $1 and message_id like 'amz%'", [userId]);
     await q("delete from public.amazon_mail where user_id = $1", [userId]);
     await q("delete from public.transactions where id = any($1)", [ids.map((t) => t.id)]);
+  }
+});
+
+// 0.5.2 review: a switched-off account (Include in totals off) is never the person's money, anywhere. Synthetic: a
+// family member's checking and brokerage linked in the same Bagman and switched off. Its balance, a loan payment out of
+// it, a holding in it and charges on it that a receipt or an Amazon box would fit: none of it counts.
+const ago = (n) => new Date(Date.parse(`${appToday()}T12:00:00Z`) - n * 864e5).toISOString().slice(0, 10);
+const uploadReceipt = (fields) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) f.append(k, v);
+  f.append("file", new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 2, 0, 1])], { type: "image/png" }), "r.png");
+  return fetch(`${svc.siteUrl}/api/receipts/upload`, { method: "POST", headers: { cookie: jar, origin: svc.siteUrl }, body: f });
+};
+const tickNow = async () => (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json();
+
+test("0.5.2 a switched-off account counts nowhere: not a fund, not a loan payment, not a holding, not a receipt's or an Amazon box's charge", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const made = { accounts: [], mail: [] };
+  // Every leak is checked and listed, not only the first, so one run says all that's still wrong.
+  const wrong = [];
+  const check = async (what, fn) => { try { await fn(); } catch (e) { wrong.push(`${what}: ${String(e.message).split("\n")[0]}`); } };
+  try {
+    const off = (await q("insert into public.accounts (user_id, name, type, subtype, manual, plaid_account_id, current_balance, included) values ($1, 'Sample other checking 52', 'depository', 'checking', false, 'e2e-052-off', 500, false) returning id", [userId])).rows[0].id;
+    const offInvest = (await q("insert into public.accounts (user_id, name, type, subtype, manual, plaid_account_id, current_balance, included) values ($1, 'Sample other brokerage 52', 'investment', 'brokerage', false, 'e2e-052-inv', 9000, false) returning id", [userId])).rows[0].id;
+    const own = (await q("insert into public.accounts (user_id, name, type, subtype, manual, plaid_account_id, current_balance) values ($1, 'Sample own checking 52', 'depository', 'checking', false, 'e2e-052-own', 300) returning id", [userId])).rows[0].id;
+    const loan = (await q(`insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, pay_amount, debt_payment, included)
+      values ($1, 'Sample lender loan', 'loan', true, 600, '2026-01-01', 'samplelend', 75, 75, true) returning id`, [userId])).rows[0].id;
+    made.accounts.push(off, offInvest, own, loan);
+    const txn = async (acct, pid, date, amount, name) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, $4, $5, $6) returning id", [userId, acct, pid, date, amount, name])).rows[0].id;
+    // His own payments (70 and 38 days ago), a switched-off account's payment that 0.5.0 already tied to the loan (45
+    // days ago; it also kept his own payment 7 days later from matching), and a new one from it (5 days ago).
+    const ownA = await txn(own, "e2e-052-a", ago(70), 75, "SAMPLELEND PMT A");
+    const oldOff = await txn(off, "e2e-052-b1", ago(45), 75, "SAMPLELEND PMT B");
+    const ownC = await txn(own, "e2e-052-c", ago(38), 75, "SAMPLELEND PMT C");
+    const newOff = await txn(off, "e2e-052-b2", ago(5), 75, "SAMPLELEND PMT D");
+    await q("insert into public.loan_payments (transaction_id, account_id, user_id) values ($1, $2, $3)", [oldOff, loan, userId]);
+    // A fund made while the account was switched on (as 0.5.1 allowed); then it was switched off.
+    await q("update public.accounts set included = true where id = $1", [off]);
+    const fund = (await q("insert into public.funds (user_id, name, target, saved, account_id) values ($1, 'Sample roof fund', 1000, 0, $2) returning id", [userId, off])).rows[0].id;
+    await q("update public.accounts set included = false where id = $1", [off]);
+    await q("insert into public.holdings (user_id, account_id, security_id, name, ticker, type, quantity, price, value, cost_basis) values ($1, $2, 'e2e-052-sec', 'Sample Index Fund', 'SMPX', 'etf', 100, 90, 9000, 7000)", [userId, offInvest]);
+    // A charge on the switched-off checking that a receipt and an Amazon box would both fit.
+    const florist = await txn(off, "e2e-052-f", ago(5), 27.4, "SAMPLE FLORIST 52");
+    const amz = await txn(off, "e2e-052-z", ago(4), 31.2, "AMAZON MARK* SAMPLE52 AMAZON.COM/WA");
+    for (const [id, kind, data] of [["sampleOrder052", "order", { orders: [{ order: "111-0000052-0000052", total: 3120 }], label: "Sample Candle" }], ["sampleShip0052", "ship", { total: 3120, orders: ["111-0000052-0000052"], label: "Sample Candle" }]]) {
+      await q("insert into public.amazon_mail (user_id, message_id, kind, day, data) values ($1, $2, $3, $4, $5)", [userId, id, kind, ago(5), data]);
+      made.mail.push(id);
+    }
+
+    // Debt: opening the page links new bank payments.
+    const debt = await page("/debt");
+    const links = async () => Object.fromEntries((await q("select transaction_id, account_id from public.loan_payments where transaction_id = any($1)", [[ownA, oldOff, ownC, newOff]])).rows.map((r) => [r.transaction_id, r.account_id]));
+    const owed = async () => Number((await q("select public.balance(a) b from public.accounts a where id = $1", [loan])).rows[0].b);
+    await check("loan links", async () => assert.deepEqual(await links(), { [ownA]: loan, [oldOff]: loan, [ownC]: loan },
+      "his own payments are linked; the switched-off account's new one isn't, and the old link stays as it was (no data changed)"));
+    await check("loan owed", async () => assert.equal(await owed(), 450, "only his own two payments lower what's owed: $600 - $150"));
+    // The old link is shown with why it doesn't count and a way to take it off; switched-off payments aren't offered.
+    await check("debt page old link", () => assert.match(debt, /SAMPLELEND PMT B[\s\S]{0,300}switched off/, "the old link says it's from a switched-off account"));
+    const picks = debt.includes("Link a bank payment by hand") ? debt.slice(debt.indexOf("Link a bank payment by hand")) : "";
+    await check("debt page picks", () => assert.doesNotMatch(picks.slice(0, picks.indexOf("</select>")), /SAMPLELEND PMT (B|D)/, "a switched-off account's payments aren't offered"));
+    const link = (t, account) => rest("/rpc/link_loan_payment", { method: "POST", bearer: token, body: JSON.stringify({ txn: t, account }) });
+    await check("link by hand refused", async () => {
+      const refused = await link(newOff, loan);
+      assert.ok(refused.status >= 400, `linking a switched-off payment by hand is refused (${refused.status})`);
+      assert.match(await refused.text(), /switched off/);
+    });
+    // He takes the old link off: it's kept as "not a loan payment", so it isn't matched again.
+    await check("unlink", async () => {
+      assert.equal((await link(oldOff, null)).status, 204);
+      assert.equal((await links())[oldOff], null);
+    });
+
+    // Funds: the fund points at the switched-off account. It counts $0 and says why; a new one can't pick it.
+    const funds = await page("/funds");
+    const row = funds.slice(funds.indexOf("Sample roof fund"), funds.indexOf("Sample roof fund") + 2000);
+    await check("fund counts $0", () => assert.match(row, /font-medium">\$0<\/span> <span class="text-muted">of \$1,000/, "the switched-off balance doesn't count"));
+    await check("fund says why", () => assert.match(row, /Sample other checking 52 is switched off/));
+    await check("fund account list", () => assert.doesNotMatch(funds, /<option value="[^"]+">Sample other checking 52/, "not offered as an account to count"));
+    await check("fund.add refused", async () => {
+      const add = await act({ action: "fund.add", args: { name: "Sample porch fund", target: 400, account: "Sample other checking 52" }, by: "ai" });
+      assert.equal(add.status, 400);
+      assert.match((await add.json()).error, /switched off/);
+    });
+
+    // Holdings: out of every reader's filter (Ask Bagman's lists, the plan).
+    await check("holding tracked", async () => assert.deepEqual(await (await rest("/holdings?select=name,tracked&security_id=eq.e2e-052-sec", { bearer: token })).json(), [{ name: "Sample Index Fund", tracked: false }]));
+
+    // Receipts: the only charge that fits is on the switched-off account, so nothing is matched.
+    const up = await uploadReceipt({ merchant: "Sample Florist", amount: "$27.40", date: ago(6) });
+    assert.equal(up.status, 200, await up.clone().text());
+    await check("receipt", async () => assert.equal((await up.json()).matched, false, "a receipt never pins on a switched-off account's charge"));
+    await tickNow();
+    await check("amazon box", async () => assert.deepEqual((await q("select transaction_id, matched from public.receipts where user_id = $1 and message_id like 'amz%' and amount = 31.2", [userId])).rows, [{ transaction_id: null, matched: "none" }], "the Amazon box stays open"));
+    await check("no receipt on its charges", async () => assert.equal((await q("select count(*)::int n from public.receipts where transaction_id = any($1)", [[florist, amz]])).rows[0].n, 0));
+
+    // Transactions and the CSV still show its rows, each marked as switched off.
+    await check("list marker", async () => assert.match(await page("/transactions?q=SAMPLE+FLORIST"), /Sample Florist[^<]*<\/div>[\s\S]{0,400}>Switched off</i));
+    await check("csv marker", async () => {
+      const csv = (await (await fetch(`${svc.siteUrl}/api/transactions/export?q=SAMPLE+FLORIST`, { headers: { cookie: jar } })).text()).replace(/^\uFEFF/, "").trim().split("\r\n");
+      assert.equal(csv.length, 2, csv.join("\n"));
+      assert.match(csv[1], /SAMPLE FLORIST 52.*,yes$/);
+    });
+
+    // Counter-example: switched back on, the same rows count again.
+    await q("update public.accounts set included = true where id = any($1)", [[off, offInvest]]);
+    await q("update public.loan_payments set account_id = $1 where transaction_id = $2", [loan, oldOff]);
+    await check("on: loan", async () => assert.equal(await owed(), 375, "a link from a switched-on account counts"));
+    await check("on: fund", async () => assert.match(await page("/funds"), /font-medium">\$500<\/span> <span class="text-muted">of \$1,000/));
+    // The investment readers' filter (cash.ts, data.ts) is one PostgREST takes.
+    await check("investment filter", async () => assert.equal((await rest("/investment_transactions?select=date,account:accounts!inner(included)&account.included=eq.true&limit=1", { bearer: token })).status, 200));
+    await check("on: holding", async () => assert.deepEqual(await (await rest("/holdings?select=tracked&security_id=eq.e2e-052-sec", { bearer: token })).json(), [{ tracked: true }]));
+    await q("delete from public.funds where id = $1", [fund]);
+    assert.deepEqual(wrong, []);
+  } finally {
+    await q("delete from public.receipts where user_id = $1 and (message_id like 'amz%' or merchant = 'Sample Florist')", [userId]);
+    if (made.mail.length) await q("delete from public.amazon_mail where user_id = $1 and message_id = any($2)", [userId, made.mail]);
+    await q("delete from public.funds where user_id = $1 and name like 'Sample %fund'", [userId]);
+    if (made.accounts.length) await q("delete from public.accounts where id = any($1)", [made.accounts]);
+  }
+});
+
+// PostgREST sends at most 1,000 rows a request (db-max-rows), with no error past that. With more than 1,000 charges in
+// the window, the receipt matcher, the Amazon matcher and Left this month's card spending must still see every one.
+test("0.5.2 past 1,000 rows: the receipt and Amazon matchers find the charge, and a card's spending counts every charge", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const [{ id: checking }] = await (await rest("/accounts?select=id&name=eq.Test checking", { bearer: token })).json();
+  const made = { accounts: [], txns: [], mail: [] };
+  const wrong = [];
+  const check = async (what, fn) => { try { await fn(); } catch (e) { wrong.push(`${what}: ${String(e.message).split("\n")[0]}`); } };
+  try {
+    // 1,100 small charges 3 to 5 days ago, inserted first, and the two that fit, older (8 and 6 days ago) and inserted
+    // last: the first 1,000 in insertion order or newest first (the user_id, date desc index) leave both out.
+    made.txns.push(...(await q(`insert into public.transactions (user_id, account_id, date, amount, name, manual, pending, ignored)
+      select $1, $2, ($3::date + (i % 3)), 1 + (i % 900) / 100.0, 'SAMPLE FILLER ' || i, true, false, false from generate_series(1, 1100) i returning id`, [userId, checking, ago(5)])).rows.map((r) => r.id));
+    made.txns.push(...(await q(`insert into public.transactions (user_id, account_id, date, amount, name, manual, pending, ignored) values
+      ($1, $2, $3, 43.21, 'SAMPLE HARDWARE 1K', true, false, false), ($1, $2, $4, 65.43, 'AMAZON MARK* SAMPLE1K AMAZON.COM/WA', true, false, false) returning id`, [userId, checking, ago(8), ago(6)])).rows.map((r) => r.id));
+    const [hardware, amazon] = made.txns.slice(-2);
+    for (const [id, kind, data] of [["sampleOrder1K", "order", { orders: [{ order: "111-0001000-0001000", total: 6543 }], label: "Sample Kettle" }], ["sampleShip01K", "ship", { total: 6543, orders: ["111-0001000-0001000"], label: "Sample Kettle" }]]) {
+      await q("insert into public.amazon_mail (user_id, message_id, kind, day, data) values ($1, $2, $3, $4, $5)", [userId, id, kind, ago(5), data]);
+      made.mail.push(id);
+    }
+    const up = await uploadReceipt({ merchant: "Sample Hardware", amount: "$43.21", date: ago(6) });
+    assert.equal(up.status, 200, await up.clone().text());
+    const [r] = (await q("select transaction_id from public.receipts where user_id = $1 and merchant = 'Sample Hardware'", [userId])).rows;
+    await check("receipt", () => assert.equal(r.transaction_id, hardware, "the receipt finds its charge past the first 1,000"));
+    await tickNow();
+    const [box] = (await q("select transaction_id from public.receipts where user_id = $1 and message_id like 'amz%' and amount = 65.43", [userId])).rows;
+    await check("amazon", () => assert.equal(box?.transaction_id, amazon, "the Amazon box finds its charge past the first 1,000"));
+
+    // A card with 1,100 one-dollar charges today: Left this month takes off $1,100, not $1,000.
+    const card = (await q("insert into public.accounts (user_id, name, type, manual, current_balance) values ($1, 'Sample filler card', 'credit', true, 0) returning id", [userId])).rows[0].id;
+    made.accounts.push(card);
+    const before = (await tickNow()).left;
+    await q(`insert into public.transactions (user_id, account_id, date, amount, name, manual, pending, ignored)
+      select $1, $2, $3::date, 1, 'SAMPLE CARD FILLER ' || i, true, false, false from generate_series(1, 1100) i`, [userId, card, appToday()]);
+    const after = (await tickNow()).left;
+    await check("left this month", () => assert.equal(Math.round((after.cards - before.cards) * 100) / 100, 1100, `card spending ${before.cards} -> ${after.cards}`));
+    assert.deepEqual(wrong, []);
+  } finally {
+    await q("delete from public.receipts where user_id = $1 and (message_id like 'amz%' or merchant = 'Sample Hardware')", [userId]);
+    if (made.mail.length) await q("delete from public.amazon_mail where user_id = $1 and message_id = any($2)", [userId, made.mail]);
+    if (made.txns.length) await q("delete from public.transactions where id = any($1)", [made.txns]);
+    if (made.accounts.length) await q("delete from public.accounts where id = any($1)", [made.accounts]);
+  }
+});
+
+test("a bank that went quiet: the tick and Accounts say so in plain words, once activity is back it's gone", { skip: !ready }, async () => {
+  const q = (sql, args) => svc.pool.query(sql, args);
+  const tick = async () => (await (await fetch(`${svc.siteUrl}/api/desktop/tick`, { method: "POST", headers: { "x-bagman-desktop-key": svc.desktopKey, "content-type": "application/json" }, body: JSON.stringify({ sync: false }) })).json());
+  const items = [];
+  try {
+    // A connection a year old that synced an hour ago; its checking account posted every weekday until 20 days ago.
+    const item = (await q("insert into public.plaid_items (user_id, plaid_item_id, access_token, institution_name, status, created_at, last_synced_at) values ($1, 'e2e-quiet', 'access-sandbox-not-real', 'Sample Quiet Bank', 'ok', now() - interval '1 year', now() - interval '1 hour') returning id", [userId])).rows[0].id;
+    items.push(item);
+    const acct = (await q("insert into public.accounts (user_id, item_id, plaid_account_id, name, mask, type, subtype, current_balance) values ($1, $2, 'e2e-quiet-acct', 'Quiet checking', '0042', 'depository', 'checking', 500) returning id", [userId, item])).rows[0].id;
+    await q(`insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name)
+      select $1, $2, 'e2e-quiet-' || d::date, d::date, 12.5, 'SAMPLE CAFE' from generate_series(current_date - 200, current_date - 20, interval '1 day') d
+      where extract(isodow from d) < 6`, [userId, acct]);
+    // A second connection that stopped syncing 30 hours ago while the first kept going.
+    items.push((await q("insert into public.plaid_items (user_id, plaid_item_id, access_token, institution_name, status, created_at, last_synced_at) values ($1, 'e2e-quiet-2', 'access-sandbox-not-real', 'Sample Lagging Bank', 'ok', now() - interval '1 year', now() - interval '30 hours') returning id", [userId])).rows[0].id);
+
+    const t = await tick();
+    const mine = (t.quiet ?? []).filter((x) => /Sample (Quiet|Lagging) Bank/.test(x.bank));
+    assert.equal(mine.length, 2, JSON.stringify(t.quiet));
+    const a = mine.find((x) => x.kind === "account");
+    assert.match(a.text, /^Sample Quiet Bank · Quiet checking ··0042: nothing new for \d+ business days; it usually shows something every business day\. Open the bank's site to check, or reconnect\.$/);
+    assert.ok(a.days >= 10, `${a.days} business days`);
+    assert.match(mine.find((x) => x.kind === "item").text, /^Sample Lagging Bank: hasn't synced since .+, while your other banks have\./);
+    assert.doesNotMatch(JSON.stringify(t.quiet), /access-sandbox|e2e-quiet-acct/, "words only, no tokens or bank ids");
+    const page = await (await fetch(`${svc.siteUrl}/accounts`, { headers: { cookie: jar } })).text();
+    assert.match(page, /id="quiet"/);
+    assert.match(page, /Quiet checking ··0042: nothing new for/);
+
+    // Something came in: the account isn't quiet any more. Switched off: never judged.
+    await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, 'e2e-quiet-back', current_date - 1, 3, 'SAMPLE CAFE')", [userId, acct]);
+    assert.equal((await tick()).quiet.filter((x) => x.bank === "Sample Quiet Bank").length, 0);
+    await q("delete from public.transactions where plaid_transaction_id = 'e2e-quiet-back'");
+    await q("update public.accounts set included = false where id = $1", [acct]);
+    assert.equal((await tick()).quiet.filter((x) => x.bank === "Sample Quiet Bank").length, 0, "a switched-off account");
+  } finally {
+    if (items.length) await q("delete from public.plaid_items where id = any($1)", [items]); // accounts and rows go with it
   }
 });

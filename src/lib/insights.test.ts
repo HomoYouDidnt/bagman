@@ -73,7 +73,7 @@ assert.ok(m.status === "ok");
 assert.equal(Math.round(m.pct!), 3);
 assert.deepEqual(m.gaps[0].gap.map(Math.round), [0, 0]);
 
-// Typical monthly income wins over paychecks, so Optimize shows the same income as every other page: 5,000 x 12 / 0.75.
+// Typical monthly income wins over paychecks, so the 401(k) match uses the same income as every other page: 5,000 x 12 / 0.75.
 m = matchCheck({ match: "Match up to 3%" }, streams, 5000, null);
 assert.ok(m.status === "ok" && m.source === "income" && Math.round(m.gross) === 80000);
 // Fallback: the profile range.

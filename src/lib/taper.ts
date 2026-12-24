@@ -239,6 +239,3 @@ export function nextSetting(cur: TaperSetting | null | undefined, change: Partia
   if (change.essential) out.essential = { ...(base.essential ?? {}), ...change.essential };
   return out;
 }
-
-/** "Day before" helper for callers that need the window the baseline used. */
-export const baselineWindow = (start: string) => ({ from: iso(days(start) - 91), to: iso(days(start) - 1) });

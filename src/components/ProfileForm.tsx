@@ -2,13 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { useAssistant } from "@/components/Assistant";
 import { CountryField } from "@/components/CountryPicker";
 import { Dropdown } from "@/components/Dropdown";
 import { GoalPicker } from "@/components/GoalPicker";
 import { countryOf } from "@/lib/countries";
 import { BANDS } from "@/lib/credit";
-import { useMoney } from "@/components/Money";
 import { createClient, updateMeta } from "@/utils/supabase/client";
 import { profileFields, validGoalPlan, type GoalPlan } from "@/lib/advice";
 
@@ -34,13 +32,10 @@ const STATES = Object.entries({
   PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah",
   VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
 }).map(([value, label]) => ({ value, label }));
-export const PLAN_PROMPT =
-  "Using my money profile and my last 90 days of transactions, give me my top 5 money moves to optimize taxes, tax-advantaged retirement accounts and savings under my country's rules. For each: what to do, why it fits me, and roughly how much it could save or grow.";
-
+// On the money plan page, under the plan. Its notes are "What should your plan know?" on the same page, so this form
+// never writes them, and each save starts from the saved profile so neither card undoes the other.
 export function ProfileForm({ initial }: { initial: Profile }) {
   const router = useRouter();
-  const { ask } = useAssistant();
-  const { money0 } = useMoney();
   const [p, setP] = useState<Profile>(initial);
   const [saved, setSaved] = useState(false);
   const set = (k: keyof Profile, v: string | string[]) => {
@@ -51,12 +46,13 @@ export function ProfileForm({ initial }: { initial: Profile }) {
   // Only whole targets are saved, and only for goals still picked.
   async function save() {
     const goalPlans = (p.goalPlans ?? []).filter((g) => p.goals?.includes(g.goal)).map(validGoalPlan).filter((g): g is GoalPlan => !!g);
-    const { error } = await updateMeta(createClient(), { data: { profile: { ...p, goalPlans } } });
+    const sb = createClient();
+    const stored = ((await sb.auth.getUser()).data.user?.user_metadata?.profile ?? {}) as Profile;
+    const { error } = await updateMeta(sb, { data: { profile: { ...stored, ...p, notes: stored.notes, goalPlans } } });
     if (!error) {
       setSaved(true);
       router.refresh();
     }
-    return !error;
   }
 
   const country = countryOf(p.country);
@@ -115,33 +111,15 @@ export function ProfileForm({ initial }: { initial: Profile }) {
             <input type="month" value={p.creditAsOf ?? ""} max={new Date().toISOString().slice(0, 7)} onChange={(e) => set("creditAsOf", e.target.value)} aria-label="Credit range last checked" className="select" />
           </Field>
         </div>
-        <p className="text-xs text-muted -mt-2">Your credit range picks which cards fit you on the Cards page.</p>
+        <p className="text-xs text-muted -mt-2">Card ideas in your plan and on Recurring only name cards that fit your credit range.</p>
 
         <Field label="Goals">
           <GoalPicker goals={p.goals ?? []} plans={p.goalPlans ?? []} onChange={(goals, goalPlans) => { setP({ ...p, goals, goalPlans: goalPlans as GoalPlan[] }); setSaved(false); }} />
         </Field>
 
-        <Field label="Anything else (optional)">
-          <textarea
-            value={p.notes ?? ""}
-            onChange={(e) => set("notes", e.target.value)}
-            rows={2}
-            aria-label="Anything else"
-            placeholder={`e.g. I have ${money0(8000)} in a savings account at 0.5% and freelance income on the side`}
-            className="w-full bg-surface border border-line rounded-2xl px-4 py-3 text-sm outline-none focus:border-ink"
-          />
-        </Field>
-
         <div className="flex flex-wrap items-center gap-3">
-          <button onClick={save} className="btn">{saved ? "Saved" : "Save profile"}</button>
-          <button
-            onClick={async () => {
-              if (await save()) ask(PLAN_PROMPT);
-            }}
-            className="btn-primary"
-          >
-            Get my money moves
-          </button>
+          <button onClick={save} className="btn-primary">{saved ? "Saved" : "Save profile"}</button>
+          {saved && <span className="text-sm text-muted">Run the plan again to use it.</span>}
         </div>
       </section>
     </div>

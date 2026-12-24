@@ -32,8 +32,6 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
   const parts = t.splits ?? [];
   const actions = useRef<HTMLTableCellElement>(null);
   const name = displayName(t);
-  // A partner's shared row is read-only here: RLS lets you see it, not change it.
-  const mine = !t.account?.owner_label;
   const cat = cats.find((c) => c.id === catId);
   const label = (id: string) => cats.find((c) => c.id === id)?.label ?? "Uncategorized";
   const options = [{ value: "", label: "Uncategorized", icon: <CategoryIcon size={26} /> }, ...categoryOptions(cats)];
@@ -115,15 +113,16 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
           <div className="min-w-0">
             <div className="truncate max-w-28 @md:max-w-48 @2xl:max-w-72">{name}</div>
             {to && <div className="text-xs text-muted">To {to}</div>}
-            {(t.pending || t.manual) && <div className="text-xs text-muted">{t.pending ? "Pending" : mine ? "Added by you" : `Added by ${t.account?.owner_label}`}</div>}
+            {(t.pending || t.manual) && <div className="text-xs text-muted">{t.pending ? "Pending" : "Added by you"}</div>}
+            {/* Every account's rows show here on purpose; one you switched off is marked, since no total counts it. */}
+            {t.account?.included === false && <div className="text-xs text-muted" title="This account is switched off (Include in totals), so no total counts it">Switched off</div>}
             {!!parts.length && (
-              <button type="button" onClick={() => mine && setSplitting(true)} className="block text-left text-xs text-muted hover:text-ink truncate max-w-28 @md:max-w-48 @2xl:max-w-72">
+              <button type="button" onClick={() => setSplitting(true)} className="block text-left text-xs text-muted hover:text-ink truncate max-w-28 @md:max-w-48 @2xl:max-w-72">
                 Split: {parts.map((p) => `${label(p.category_id ?? "")} ${signed(Math.sign(t.amount || 1) * p.amount, t.currency)}`).join(", ")}
               </button>
             )}
             {!!tags.length && <div className="flex flex-wrap gap-1 mt-1">{tags.map((g) => <TagChip key={g} tag={g} />)}</div>}
-            {!mine && t.note && <div className="mt-1 text-xs text-muted">{t.note}</div>}
-            {mine && noteOpen && (
+            {noteOpen && (
               <input
                 defaultValue={t.note ?? ""}
                 autoFocus={!t.note}
@@ -137,7 +136,7 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
         </div>
       </td>
       <td className="px-2 py-3 hidden @2xl:table-cell">
-        {mine ? <Dropdown
+        <Dropdown
           variant="inline"
           label={`Category for ${name}`}
           value={catId}
@@ -145,12 +144,12 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
           onChange={setCategory}
           searchable
           footer={ruleLink}
-        /> : <span className="inline-flex items-center gap-2.5"><CategoryIcon icon={cat?.icon} color={cat?.color} size={30} />{label(catId)}</span>}
+        />
         {splitting && <SplitDialog t={t} cats={cats} ownCategory={catId} onClose={() => setSplitting(false)} onDone={(msg) => { setSplitting(false); toast(msg); router.refresh(); }} />}
         {rule && <RuleDialog initial={rule} cats={cats} allTags={allTags} onClose={() => setRule(null)} onDone={(msg) => { setRule(null); toast(msg); router.refresh(); }} />}
       </td>
       <td ref={actions} className="px-2 py-3 hidden @2xl:table-cell">
-        {mine && <div className="flex gap-1 text-muted">
+        <div className="flex gap-1 text-muted">
           <TagButton tags={tags} all={allTags} label={`Tags for ${name}`} onSave={saveTags} />
           <Link
             href={t.receipts?.length ? `/receipts#${t.receipts[0].id}` : `/receipts?txn=${t.id}`}
@@ -170,7 +169,7 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
             <Ban size={17} />
           </button>
           {t.manual && <button title="Delete" aria-label={`Delete ${name}`} onClick={remove} className="p-2.5 rounded-lg hover:bg-[var(--hover)] hover:text-bad"><Trash2 size={17} /></button>}
-        </div>}
+        </div>
       </td>
       <td className={`pl-2 pr-4 @2xl:pr-6 py-3 text-right tabular font-medium whitespace-nowrap ${t.amount < 0 ? "text-good" : ""} ${ignored ? "line-through text-muted" : ""}`}>
         {signed(t.amount, t.currency)}
@@ -187,45 +186,34 @@ export function TxnRow({ t, cats, allTags = [], to }: { t: Txn; cats: Category[]
           <Merchant name={name} logo={t.logo_url} color={cat?.color} icon={cat?.icon} />
           <div className="flex-1 min-w-0">
             <div className="font-medium truncate">{name}</div>
-            <div className="text-xs text-muted">{dayLabel(t.date)}{t.account ? ` · ${t.account.name}${t.account.owner_label ? ` (${t.account.owner_label})` : ""}` : ""}</div>
+            <div className="text-xs text-muted">{dayLabel(t.date)}{t.account ? ` · ${t.account.name}` : ""}</div>
           </div>
           <span className={`tabular font-semibold ${t.amount < 0 ? "text-good" : ""}`}>{signed(t.amount, t.currency)}</span>
           <button type="button" aria-label="Close" onClick={() => setSheet(false)} className="p-2.5 -mr-2 rounded-full hover:bg-[var(--hover)]"><X size={18} /></button>
         </div>
-        {mine ? (
-          <>
-            <div className="space-y-1.5">
-              <span className="block text-sm font-medium">Category</span>
-              <Dropdown label="Category" value={catId} options={options} onChange={setCategory} placeholder="Uncategorized" searchable footer={ruleLink} />
-            </div>
-            <div className="space-y-1.5">
-              <span className="block text-sm font-medium">Tags</span>
-              <TagEditor value={tags} onChange={saveTags} all={allTags} />
-            </div>
-            <label className="block space-y-1.5">
-              <span className="text-sm font-medium">Note</span>
-              <input
-                defaultValue={t.note ?? ""}
-                placeholder="Add a note"
-                onBlur={(e) => e.target.value !== (t.note ?? "") && (save({ note: e.target.value || null }, () => {}), toast("Note saved"))}
-                className="select"
-              />
-            </label>
-            <Link href={t.receipts?.length ? `/receipts#${t.receipts[0].id}` : `/receipts?txn=${t.id}`} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5">
-              <Receipt size={16} /> {t.receipts?.length ? "See its receipt" : "Add a receipt"}
-            </Link>
-            <button onClick={() => { setSheet(false); setSplitting(true); }} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5"><Split size={16} /> {parts.length ? "Change the split" : "Split across categories"}</button>
-            <button onClick={toggleIgnore} className="btn w-full !py-2.5">{ignored ? "Count in totals again" : "Hide from totals"}</button>
-            {t.manual && <button onClick={remove} className="btn w-full !py-2.5 text-bad">Delete transaction</button>}
-          </>
-        ) : (
-          <div className="space-y-3 text-sm">
-            <div className="flex items-center gap-2.5"><CategoryIcon icon={cat?.icon} color={cat?.color} size={26} />{label(catId)}</div>
-            {!!tags.length && <div className="flex flex-wrap gap-1">{tags.map((g) => <TagChip key={g} tag={g} />)}</div>}
-            {t.note && <p className="text-muted">{t.note}</p>}
-            <p className="text-xs text-muted">Shared by {t.account?.owner_label}. Only they can edit it.</p>
+          <div className="space-y-1.5">
+            <span className="block text-sm font-medium">Category</span>
+            <Dropdown label="Category" value={catId} options={options} onChange={setCategory} placeholder="Uncategorized" searchable footer={ruleLink} />
           </div>
-        )}
+          <div className="space-y-1.5">
+            <span className="block text-sm font-medium">Tags</span>
+            <TagEditor value={tags} onChange={saveTags} all={allTags} />
+          </div>
+          <label className="block space-y-1.5">
+            <span className="text-sm font-medium">Note</span>
+            <input
+              defaultValue={t.note ?? ""}
+              placeholder="Add a note"
+              onBlur={(e) => e.target.value !== (t.note ?? "") && (save({ note: e.target.value || null }, () => {}), toast("Note saved"))}
+              className="select"
+            />
+          </label>
+          <Link href={t.receipts?.length ? `/receipts#${t.receipts[0].id}` : `/receipts?txn=${t.id}`} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5">
+            <Receipt size={16} /> {t.receipts?.length ? "See its receipt" : "Add a receipt"}
+          </Link>
+          <button onClick={() => { setSheet(false); setSplitting(true); }} className="btn w-full !py-2.5 inline-flex items-center justify-center gap-1.5"><Split size={16} /> {parts.length ? "Change the split" : "Split across categories"}</button>
+          <button onClick={toggleIgnore} className="btn w-full !py-2.5">{ignored ? "Count in totals again" : "Hide from totals"}</button>
+          {t.manual && <button onClick={remove} className="btn w-full !py-2.5 text-bad">Delete transaction</button>}
       </Modal>
     );
   }

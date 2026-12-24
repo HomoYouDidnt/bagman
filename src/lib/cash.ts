@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cache } from "react";
-import { getUser, moneyByMonth, sumOf, typicalMonthly, today as userToday } from "@/lib/data";
+import { allRows, getUser, moneyByMonth, sumOf, typicalMonthly, today as userToday } from "@/lib/data";
 import { todayIn, ymd } from "@/lib/format";
 import { isContribution } from "@/lib/invest";
 import { addDays, cashBalance, idleCash, matchCheck, safeToSpend, type Acct, type Stream } from "@/lib/insights";
@@ -16,11 +16,11 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
   if (!uid) throw new Error("Not signed in");
   const start = addDays(today, -90);
   const [{ data: accts }, { data: streams }, rows, { data: first }, typical, upcoming] = await Promise.all([
-    supabase.from("accounts").select(ACCT_COLS).eq("user_id", uid),
+    supabase.from("accounts").select(ACCT_COLS).eq("user_id", uid).eq("included", true),
     supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, next_date:home_next, is_income").eq("home_active", true).eq("user_id", uid),
     moneyByMonth(supabase, start),
-    // every account: only the date your history starts
-    supabase.from("transactions").select("date").eq("user_id", uid).gte("date", start).order("date").limit(1),
+    // The date your history starts, on accounts you count (a switched-off account's older rows would stretch it).
+    supabase.from("transactions").select("date").eq("user_id", uid).eq("tracked", true).gte("date", start).order("date").limit(1),
     typicalMonthly(supabase, uid, today),
     // The calendar's next 45 days (a paycheck is rarely further off): the bills safe to spend takes off.
     loadUpcoming(supabase, uid, today, 45),
@@ -38,9 +38,10 @@ export async function cashInsights(supabase: SupabaseClient, profile?: { match?:
   let contributed: number | null = null;
   const plan = a.filter((x) => x.included && /401k|403b|457b/.test(x.subtype ?? "")).map((x) => x.id);
   if (plan.length) {
-    const { data, error } = await supabase.from("investment_transactions").select("type, subtype, amount").in("account_id", plan).gte("date", addDays(today, -365));
-    const rows = (data ?? []).map((x) => ({ ...x, amount: Number(x.amount) })).filter(isContribution); // same rule as the contribution tracker
-    if (!error && rows.length) contributed = rows.reduce((n, x) => n + Math.abs(x.amount), 0);
+    const all = await allRows<{ type: string | null; subtype: string | null; amount: number }>((a, b) => supabase.from("investment_transactions").select("type, subtype, amount, account:accounts!inner(included)")
+      .eq("account.included", true).in("account_id", plan).gte("date", addDays(today, -365)).order("id").range(a, b)).catch(() => null);
+    const rows = (all ?? []).map((x) => ({ ...x, amount: Number(x.amount) })).filter(isContribution); // same rule as the contribution tracker
+    if (all && rows.length) contributed = rows.reduce((n, x) => n + Math.abs(x.amount), 0);
   }
 
   return {

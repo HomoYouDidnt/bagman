@@ -12,6 +12,7 @@ import { addChoices } from "@/lib/providers";
 // Users with only investment accounts get copy that fits what they have.
 export async function EmptyBank({ title = "Link an account to get started", body = "Bagman reads your transactions through Plaid, with bank-level encryption.", children }: { title?: string; body?: string; children?: React.ReactNode }) {
   const { supabase, user } = await getUser();
+  // every account: only whether anything is linked yet
   const { data } = await supabase.from("accounts").select("user_id, type");
   const own = (data ?? []).filter((a) => a.user_id === user?.id);
   const country = countryOf(user?.user_metadata?.profile?.country);

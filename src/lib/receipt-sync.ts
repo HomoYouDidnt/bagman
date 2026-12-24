@@ -6,6 +6,7 @@ import { accessToken, getAttachment, getFullMail, GmailError, listIds } from "@/
 import { bestMatch, mailCopy, MAX_FILE, parseReceipt, RECEIPT_QUERY, sameOrder, sniff, type Charge, type Found } from "@/lib/receipts";
 import { saveFile } from "@/lib/receipt-store";
 import { matchAmazon, readAmazon, type AmazonResult } from "@/lib/amazon-sync";
+import { allRows } from "@/lib/all-rows";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // The receipt finder and the matcher. Runs as the server, so every query names the user. Mail is read with the same
@@ -52,16 +53,16 @@ export async function syncReceipts(userId: string, f: typeof fetch = fetch, max 
   const stamp = (patch: Record<string, unknown>) => admin.from("gmail_link").update({ ...patch, receipts_sync_at: new Date().toISOString() }).eq("user_id", userId);
   try {
     const token = await accessToken(f, link.box);
-    const { data: seen } = await admin.from("receipt_mail").select("message_id").eq("user_id", userId);
-    const known = new Set((seen ?? []).map((r) => r.message_id as string));
+    const seen = await allRows<{ message_id: string }>((a, b) => admin.from("receipt_mail").select("message_id").eq("user_id", userId).order("message_id").range(a, b));
+    const known = new Set(seen.map((r) => r.message_id));
     // 90 days until a read gets through everything (a read stops at `max`), then the last 30.
     const before = st.receipts_result as ReceiptsResult | null;
     const wide = !before || before.more;
     const all = (await listIds(f, token, `${RECEIPT_QUERY} newer_than:${wide ? "90d" : "30d"}`, 1000)).filter((id) => !known.has(id));
     const ids = all.slice(0, max);
-    const { data: recent } = await admin.from("receipts").select("merchant, amount, receipt_date").eq("user_id", userId).eq("source", "email")
-      .gte("receipt_date", new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10));
-    const have = (recent ?? []).map((r) => ({ merchant: r.merchant as string | null, amount: r.amount == null ? null : Number(r.amount), receipt_date: r.receipt_date as string | null }));
+    const recent = await allRows<{ merchant: string | null; amount: number | null; receipt_date: string | null }>((a, b) => admin.from("receipts").select("merchant, amount, receipt_date").eq("user_id", userId).eq("source", "email")
+      .gte("receipt_date", new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10)).order("id").range(a, b));
+    const have = recent.map((r) => ({ merchant: r.merchant as string | null, amount: r.amount == null ? null : Number(r.amount), receipt_date: r.receipt_date as string | null }));
     let found = 0, same = 0;
     for (const id of ids) {
       const m = await getFullMail(f, token, id);
@@ -122,11 +123,13 @@ export async function matchReceipts(userId: string, admin: SupabaseClient = db()
   const dates = open.map((r) => r.receipt_date as string).sort();
   const lo = new Date(Date.parse(dates[0]) - 3 * 864e5).toISOString().slice(0, 10);
   const hi = new Date(Date.parse(dates[dates.length - 1]) + 7 * 864e5).toISOString().slice(0, 10);
-  // every account: a receipt can match any charge you can see
-  const { data: rows } = await admin.from("transactions").select("id, date, amount, name, merchant_name, custom_name").eq("user_id", userId).gt("amount", 0).gte("date", lo).lte("date", hi).limit(5000);
-  const charges = ((rows ?? []) as Charge[]).map((c) => ({ ...c, amount: Number(c.amount) }));
-  const { data: linked } = await admin.from("receipts").select("transaction_id").eq("user_id", userId).not("transaction_id", "is", null);
-  const taken = new Set((linked ?? []).map((r) => r.transaction_id as string));
+  // A receipt matches a charge on an account you count, never a switched-off one (it isn't your money); you can still
+  // pick one by hand on Receipts. Every row, page by page: 0.5.1 asked for 5,000 and got the newest 1,000.
+  const rows = await allRows<Charge>((a, b) => admin.from("transactions").select("id, date, amount, name, merchant_name, custom_name").eq("user_id", userId).eq("tracked", true)
+    .gt("amount", 0).gte("date", lo).lte("date", hi).order("id").range(a, b));
+  const charges = rows.map((c) => ({ ...c, amount: Number(c.amount) }));
+  const linked = await allRows<{ transaction_id: string }>((a, b) => admin.from("receipts").select("transaction_id").eq("user_id", userId).not("transaction_id", "is", null).order("id").range(a, b));
+  const taken = new Set(linked.map((r) => r.transaction_id));
   let n = 0;
   for (const r of open) {
     const m = bestMatch({ id: r.id, amount: Number(r.amount), charged: r.charged == null ? null : Number(r.charged), receipt_date: r.receipt_date, merchant: r.merchant }, charges, taken);

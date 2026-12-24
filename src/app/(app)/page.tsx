@@ -81,6 +81,7 @@ export default async function Dashboard() {
   // Own rows only: an account a partner shares is on the Accounts page, not in your totals.
   const [{ data: recent }, { data: accounts }, { data: noRate }, upcoming, { data: logos }, rows, cats] = await Promise.all([
     supabase.from("transactions").select(TXN_SELECT_LIST).eq("user_id", uid).eq("tracked", true).order("date", { ascending: false }).order("id").limit(5),
+    // every account: whether anything is linked (else the empty page); each total below keeps only included ones
     supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", uid),
     supabase.rpc("fx_missing"),
     // The calendar's next two weeks, the same list the Calendar page and the check-in show: your moves and skips,

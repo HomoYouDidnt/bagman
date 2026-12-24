@@ -6,6 +6,7 @@ import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
 import { mostCommon } from "@/lib/recurring-find";
+import { allRows } from "@/lib/all-rows";
 import { savePlaidSync } from "@/lib/plaid-save";
 import { applyRules, RULE_COLS, type Rule } from "@/lib/rules";
 import { pairTransfers } from "@/lib/transfers";
@@ -111,8 +112,9 @@ async function syncPlaid(item: PlaidItem) {
 export async function fileTransferPairs(userId: string) {
   const db = createAdminClient();
   const since = new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10);
-  const { data } = await db.from("transactions").select("id, date, amount, category_id, category:categories(key, kind), account:accounts(id, name, mask)").eq("user_id", userId).gte("date", since);
-  const rows = (data ?? []) as unknown as { id: string; date: string; amount: number; category_id: string | null; category: { key: string; kind: string } | null; account: { id: string; name: string; mask: string | null } | null }[];
+  // Every row in the 120 days, page by page: past 1,000 the other side of a pair could be missing.
+  const rows = await allRows<{ id: string; date: string; amount: number; category_id: string | null; category: { key: string; kind: string } | null; account: { id: string; name: string; mask: string | null } | null }>((a, b) =>
+    db.from("transactions").select("id, date, amount, category_id, category:categories(key, kind), account:accounts(id, name, mask)").eq("user_id", userId).gte("date", since).order("id").range(a, b));
   const { pairs } = pairTransfers(rows);
   const byId = new Map(rows.map((r) => [r.id, r]));
   for (const [a, b] of pairs) {

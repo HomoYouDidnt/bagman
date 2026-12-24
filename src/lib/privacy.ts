@@ -247,9 +247,10 @@ export function recurringSummary(streams: StreamRow[], names: Names, currency?: 
 }
 
 export type AccountRow = { name: string; type: string | null; subtype: string | null; current_balance: number | null; available_balance: number | null; credit_limit: number | null; included: boolean };
+// Only accounts the user counts: a switched-off one (someone else's, linked in the same Bagman) never reaches the model.
 export const accountsSummary = (accounts: AccountRow[], names: Names) =>
-  accounts.map((a) => ({
-    account: ph(names, "Account", a.name), type: a.type, subtype: a.subtype, included: a.included,
+  accounts.filter((a) => a.included).map((a) => ({
+    account: ph(names, "Account", a.name), type: a.type, subtype: a.subtype,
     balance: a.current_balance == null ? null : roundMoney(a.current_balance),
     available: a.available_balance == null ? null : roundMoney(a.available_balance),
     credit_limit: a.credit_limit == null ? null : roundMoney(a.credit_limit),
@@ -285,10 +286,10 @@ export const profileForModel = (p: Record<string, unknown> | undefined, names?: 
 };
 
 // For tool results that are already totals: round money, months for dates, placeholders for names, drop links and notes.
-const DROP = /^(url|cancel_url|links?|message|notes?|tags?|mask|logo_url|ticker|referral_link)$/;
+const DROP = /^(url|cancel_url|links?|message|notes?|tags?|mask|logo_url|ticker)$/;
 const NAME: Record<string, Kind> = { merchant: "Merchant", merchant_name: "Merchant", merchants: "Merchant", name: "Merchant", account: "Account", holding: "Holding" };
 const KEEP_NUMBER = /pct|apy|ratio|rate|count|year|matches|holdings|purchases|months|assumed/i;
-const TEXT = /^(group|title|why|steps|note|cancel_instructions|negotiate_instructions|bonus|label|detail|summary)$/;
+const TEXT = /^(group|title|why|steps|note|cancel_instructions|negotiate_instructions|label|detail|summary)$/;
 export function scrubJson(v: unknown, names: Names, nameKind: Kind = "Merchant", k = ""): unknown {
   if (Array.isArray(v)) return v.map((x) => scrubJson(x, names, nameKind, k));
   if (v && typeof v === "object") {
@@ -351,6 +352,7 @@ export function planSummary(f: Facts, candidates: Move[], names: Names): { facts
     duplicates: f.duplicates.map((d) => ({ group: mask(d.group, names), merchants: d.merchants.map(S), monthly: r(d.monthly), cheapestYearly: r(d.cheapestYearly) })),
     idle: f.idle && { cash: r(f.idle.cash), excess: r(f.idle.excess), gain: r(f.idle.gain) },
     match: f.match && { ...f.match, gapLow: r(f.match.gapLow), gapHigh: r(f.match.gapHigh) },
+    matchAsk: f.matchAsk,
     room: f.room.map((x) => ({ ...x, left: r(x.left) })),
     cards: f.cards && { ...f.cards, owned: f.cards.owned.map((c) => ph(names, "Account", c)), currentEarn: r(f.cards.currentEarn) },
     rent: f.rent && { name: S(f.rent.name), yearly: r(f.rent.yearly) },

@@ -5,7 +5,6 @@ import { Configuration, PlaidApi, PlaidEnvironments } from "plaid";
 import * as llmConfig from "@/lib/llm/config";
 import { probeLocal, providers } from "@/lib/llm/providers";
 import { describe, ENV_KEYS, isPlaceholder, readEnv } from "@/lib/envfile";
-import { cardReferralSection } from "@/lib/cards-data";
 import { akahuTokens } from "@/lib/providers";
 import { akahuGet } from "@/lib/providers/akahu";
 import { countryOf } from "@/lib/countries";
@@ -200,7 +199,6 @@ export async function setupStatus(signedIn: boolean): Promise<SetupStatus> {
       status: isSet(env.DEV_LOGIN_EMAIL) ? "done" : "optional",
       fields: fields(env, ["DEV_LOGIN_EMAIL"], { DEV_LOGIN_EMAIL: { placeholder: "you@example.com" } }),
     },
-    cardReferralSection(),
   ];
 
   const required = [bankStep];
@@ -222,9 +220,6 @@ export async function hasUsers() {
   const { data, error } = await createAdminClient().auth.admin.listUsers({ perPage: 1 });
   return !error && data.users.length > 0;
 }
-
-/** Whether keys can be saved from the browser right now, and why not. */
-export const canWriteEnv = () => writeAllowedBasics();
 
 // Gate for POST /api/setup/env. Writing secrets to disk: every check must pass.
 // ponytail: Host/Origin are client-supplied; the real fence is the dev server listening on 127.0.0.1 only (package.json "dev").

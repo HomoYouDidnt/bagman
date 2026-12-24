@@ -39,7 +39,7 @@ cpSync(join(root, DIST, "standalone"), out, { recursive: true });
 cpSync(join(root, DIST, "static"), join(out, DIST, "static"), { recursive: true });
 if (existsSync(join(root, "public"))) cpSync(join(root, "public"), join(out, "public"), { recursive: true });
 cpSync(join(root, "supabase", "migrations"), join(out, "supabase", "migrations"), { recursive: true });
-for (const f of ["scripts/bagman-mcp.mjs", "src/data/card-referrals.json"])
+for (const f of ["scripts/bagman-mcp.mjs"])
   if (existsSync(join(root, f))) {
     mkdirSync(dirname(join(out, f)), { recursive: true });
     cpSync(join(root, f), join(out, f));

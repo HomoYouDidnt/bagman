@@ -8,6 +8,7 @@ import { desktopClient, desktopOn, keyOk } from "@/lib/desktop";
 import { dayIn } from "@/lib/format";
 import { loadLeft } from "@/lib/left-this-month-load";
 import { linkHealth, needsUser } from "@/lib/link-health";
+import { loadQuiet } from "@/lib/quiet-bank-load";
 import { loadSignins } from "@/lib/signin-health-load";
 import { syncAllForUser } from "@/lib/sync-user";
 
@@ -69,5 +70,9 @@ export async function POST(request: Request) {
   const big = await loadBigAlert(supabase, user.id, user.user_metadata, today, l).catch(() => null);
   // Sign-ins that lapse quietly (the assistant's CLI login, Google's sign-in for the Gmail reader): key, title, words.
   const signins = await loadSignins(user.id, user.user_metadata).catch(() => []);
-  return NextResponse.json({ today, tomorrow, synced, affirm, receipts, due, links, big, signins, left: l ? { left: l.left, perDay: l.perDay, daysLeft: l.daysLeft, bills: l.bills, cards: l.cards, income: l.income } : null });
+  // Banks that went quiet (quiet-bank.ts): the link says it's fine but an account stopped showing anything new, judged
+  // by its own rhythm against the day it last synced. Right after this tick's sync nothing is still running (settled).
+  const quiet = (await loadQuiet(supabase, user.id, user.user_metadata, body.tz, { settled: !!synced }).catch(() => []))
+    .map(({ key, kind, bank, account, days, title, text, path }) => ({ key, kind, bank, account, days, title, text, path }));
+  return NextResponse.json({ today, tomorrow, synced, affirm, receipts, due, links, big, signins, quiet, left: l ? { left: l.left, perDay: l.perDay, daysLeft: l.daysLeft, bills: l.bills, cards: l.cards, income: l.income } : null });
 }

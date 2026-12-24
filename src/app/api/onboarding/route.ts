@@ -19,11 +19,12 @@ export async function GET() {
   const since90 = ymd(new Date(now.getTime() - 90 * 864e5));
   const [{ data: items }, { data: accts }, { data: streams }, { data: cats }, { data: first }, rows, interest] = await Promise.all([
     supabase.from("plaid_items").select("id, last_synced_at").eq("user_id", uid),
+    // every account: the setup steps count what is linked, switched on or off
     supabase.from("accounts").select("id, type, manual").eq("user_id", uid),
     supabase.from("recurring").select("merchant_name, frequency:home_frequency, average_amount:home_average, is_income, next_date:home_next, category:home_category(key)").eq("user_id", uid).eq("home_active", true),
     supabase.from("categories").select("id, label"),
-    // every account: only the date your history starts
-    supabase.from("transactions").select("date").eq("user_id", uid).order("date").limit(1),
+    // The date your history starts, on accounts you count.
+    supabase.from("transactions").select("date").eq("user_id", uid).eq("tracked", true).order("date").limit(1),
     moneyByMonth(supabase, ymd(monthStart(now, -3))),
     // Card or loan interest, the For you page's rule.
     allRows<{ amount: number }>((a, b) => supabase.from("transactions").select("amount").eq("user_id", uid).eq("tracked", true).eq("ignored", false).gt("amount", 0).gte("date", since90)

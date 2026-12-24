@@ -87,6 +87,28 @@ export function goalAccount(code: string | null | undefined, goal: string): { la
   return cash;
 }
 
+// One-tap questions for Ask Bagman on the money plan (from the old Optimize page): taxes, retirement and savings in
+// this country, plus the HSA in the US. Each names the local accounts, never a US one elsewhere.
+const LOCAL_ACCOUNTS: Partial<Record<TaxModule, string>> = { nz: "KiwiSaver", au: "super", uk: "ISA and pension", ca: "RRSP and TFSA", in: "PPF and NPS", ie: "pension" };
+export function planQuestions(code?: string | null): string[] {
+  const c = countryOf(code);
+  const savings = "How big should my emergency fund be given my spending, and where should I keep it?";
+  if (c.tax === "us")
+    return [
+      "Based on my profile and state, what are the biggest ways I could lower my taxes this year?",
+      "Am I eligible for an HSA, how much can I put in this year, and is it worth it for me?",
+      "Am I getting my full 401(k) match, and should I be using a Roth IRA or traditional IRA?",
+      savings,
+    ];
+  const local = LOCAL_ACCOUNTS[c.tax];
+  return [
+    `Based on my profile, what are the biggest ways I could lower my taxes in ${c.name} this year?`,
+    local ? `How much should I put into my ${local} this year, and am I getting everything my employer and the government add?`
+      : `Which tax-advantaged retirement or savings accounts can I use in ${c.name}, and how much should I put in?`,
+    savings,
+  ];
+}
+
 /** The order of accounts to invest in after the basics, in this country. */
 export function investOrder(code?: string | null): string[] {
   return ({

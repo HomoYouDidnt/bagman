@@ -167,7 +167,7 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "plan.move", title: "Mark a plan step done or skipped", tier: "tap", ai: "open", page: "/plan", ui: ["MoneyPlan.tsx plan_moves", "POST /api/plan"],
     args: z.object({}).strict(), describe: () => "Open your plan." }),
   def({ id: "profile.save", title: "Save to your money profile", tier: "tap", ai: "block", block: "save", page: "/settings",
-    ui: ["ProfileForm.tsx meta", "PlanContext.tsx meta", "PayQuestion.tsx meta", "PayFound.tsx meta", "ContributionInput.tsx meta", "CardList.tsx meta", "CountryPicker.tsx meta", "Onboarding.tsx meta", "Assistant.tsx meta"],
+    ui: ["ProfileForm.tsx meta", "PlanContext.tsx meta", "PayQuestion.tsx meta", "PayFound.tsx meta", "ContributionInput.tsx meta", "CountryPicker.tsx meta", "Onboarding.tsx meta", "Assistant.tsx meta"],
     args: z.object({}).strict(), describe: () => "Offer a profile change." }),
   def({ id: "bookmark.set", title: "Save or remove a bookmark", tier: "tap", ai: "open", page: "/transactions", ui: ["Bookmarks.tsx bookmarks"],
     args: z.object({}).strict(), describe: () => "Open Transactions to change bookmarks." }),

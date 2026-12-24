@@ -31,7 +31,7 @@ export function cashWords(accts: Acct[]) {
 // often reach back months with only a few cents of interest before the paychecks start, and $0.12 is not a typical
 // income. With no such month yet, everything from the first month with income (or the first row, if later) to today,
 // scaled to a month, once that covers 14 days or more. Null below that, or with no income at all.
-// Every "about $X a month" income on screen comes from this (Budgets, For you, Optimize, the check-in).
+// Every "about $X a month" income on screen comes from this (Budgets, the money plan, the check-in).
 // ponytail: a real month with no pay (a job gap) is skipped, not averaged in as $0; count it once there's a way to tell.
 export function typicalMonth(rows: { month: string; income: number; spend: number }[], today: string, oldest: string | null) {
   if (!oldest) return null;

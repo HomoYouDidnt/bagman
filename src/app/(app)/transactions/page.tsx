@@ -60,7 +60,8 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
   const [{ data, count, error }, cats, { data: accounts, error: acctError }, tags, totals, checks] = await Promise.all([
     query,
     categories(),
-    supabase.from("accounts").select("id, name, custom_name, mask, owner_label, manual").order("name"),
+    // every account: the account filter and the add forms name every account, as the list shows every row
+    supabase.from("accounts").select("id, name, custom_name, mask, manual").order("name"),
     allTags(),
     // Out and in over the whole filter, not just the loaded page: own rows, no transfers, no ignored (migration 0014).
     supabase.rpc("txn_totals", { q: q ?? null, cat: category ?? null, acct: account ?? null, tag: tag ?? null, start_date: since ?? null, end_date: to ?? null }).single<{ money_out: number; money_in: number }>(),
@@ -75,9 +76,8 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
   const pairs = pairTransfers(txns); // a card payment shows once, on the account it left
   const out = Number(totals.data?.money_out ?? 0);
   const inn = Number(totals.data?.money_in ?? 0);
-  const shared = (accounts ?? []).some((a) => a.owner_label);
-  const own = (accounts ?? []).filter((a) => !a.owner_label).map((a) => ({ id: a.id, label: `${accountName(a)}${a.mask ? ` ··${a.mask}` : ""}` }));
-  const ownManual = (accounts ?? []).filter((a) => !a.owner_label && a.manual).map((a) => ({ id: a.id, label: accountName(a) }));
+  const own = (accounts ?? []).map((a) => ({ id: a.id, label: `${accountName(a)}${a.mask ? ` ··${a.mask}` : ""}` }));
+  const ownManual = (accounts ?? []).filter((a) => a.manual).map((a) => ({ id: a.id, label: accountName(a) }));
   const more = new URLSearchParams(Object.entries({ q: sp.q, category, account, range, from, to, tag, limit: String(limit + PAGE) }).filter(([, v]) => v) as [string, string][]);
 
   if (!count && !q && !category && !account && !range && !from && !to && !tag)
@@ -95,14 +95,14 @@ export default async function Transactions({ searchParams }: { searchParams: Pro
       <Filters
         today={ymd(now)}
         categories={cats.map((c) => ({ id: c.id, label: c.label, icon: c.icon, color: c.color }))}
-        accounts={(accounts ?? []).map((a) => ({ id: a.id, label: `${accountName(a)}${a.mask ? ` ··${a.mask}` : ""}${a.owner_label ? ` (${a.owner_label})` : ""}` }))}
+        accounts={own}
         tags={tags}
       />
 
       <div className="flex flex-wrap justify-between gap-2 px-1 text-sm text-muted">
         <span>{plural(count ?? 0, "transaction")}{count && count > txns.length ? `, showing ${txns.length}` : ""}</span>
         <span className="flex items-center gap-4">
-          {!!txns.length && <span className="tabular" title="Your own accounts, without transfers and hidden transactions">{shared ? "Yours: " : ""}{money(out)} out · <span className="text-good">{money(inn)} in</span></span>}
+          {!!txns.length && <span className="tabular" title="Your own accounts, without transfers and hidden transactions">{money(out)} out · <span className="text-good">{money(inn)} in</span></span>}
           <AddTransaction accounts={own} cats={cats} allTags={tags} />
           <ImportStatement link accounts={ownManual} locale={country.locale} currency={country.currency} />
           <a href={`/api/transactions/export${exportQuery}`} download className="text-ink underline underline-offset-2 hover:opacity-70">Export CSV</a>

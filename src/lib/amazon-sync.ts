@@ -6,6 +6,7 @@ import { getFullMail, listIds } from "@/lib/gmail";
 import { AMAZON_QUERY, parseAmazon, planAmazon, type AmazonMail, type AmzCharge } from "@/lib/amazon";
 import { mailCopy, MAX_FILE } from "@/lib/receipts";
 import { saveFile } from "@/lib/receipt-store";
+import { allRows } from "@/lib/all-rows";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // Amazon's side of the receipt finder: reads Amazon's order, shipping and refund mail (same read-only Gmail sign-in,
@@ -19,8 +20,8 @@ type Ref = { file: string; name: string; mime: string; size: number };
 
 /** New Amazon mail since the last read (90 days the first time, until a read gets through it all). At most `max`. */
 export async function readAmazon(userId: string, f: typeof fetch, token: string, max: number, wide: boolean, admin: SupabaseClient = db()) {
-  const { data: seen } = await admin.from("amazon_mail").select("message_id").eq("user_id", userId);
-  const known = new Set((seen ?? []).map((r) => r.message_id as string));
+  const seen = await allRows<{ message_id: string }>((a, b) => admin.from("amazon_mail").select("message_id").eq("user_id", userId).order("message_id").range(a, b));
+  const known = new Set(seen.map((r) => r.message_id));
   const all = (await listIds(f, token, `${AMAZON_QUERY} newer_than:${wide ? "90d" : "30d"}`, 1000)).filter((id) => !known.has(id));
   let read = 0;
   for (const id of all.slice(0, max)) {
@@ -49,25 +50,29 @@ export type AmazonResult = { charges: number; open: number; affirm: number };
  */
 export async function matchAmazon(userId: string, today: string, admin: SupabaseClient = db()): Promise<AmazonResult> {
   const since = new Date(Date.parse(today) - 150 * 864e5).toISOString().slice(0, 10);
-  const { data: rows, error } = await admin.from("amazon_mail").select("message_id, kind, day, data, files").eq("user_id", userId).neq("kind", "other").gte("day", since).limit(2000);
-  if (error) throw error;
-  if (!rows?.length) return { charges: 0, open: 0, affirm: 0 };
+  const rows = await allRows<{ message_id: string; kind: string; day: string; data: unknown; files: unknown }>((a, b) =>
+    admin.from("amazon_mail").select("message_id, kind, day, data, files").eq("user_id", userId).neq("kind", "other").gte("day", since).order("message_id").range(a, b));
+  if (!rows.length) return { charges: 0, open: 0, affirm: 0 };
   const mails = rows.map((r) => ({ ...(r.data as object), id: r.message_id, kind: r.kind, day: r.day })) as AmazonMail[];
   const filesOf = new Map(rows.map((r) => [r.message_id as string, (r.files ?? []) as Ref[]]));
   const days = rows.map((r) => r.day as string).sort();
   const lo = new Date(Date.parse(days[0]) - 3 * 864e5).toISOString().slice(0, 10);
   const hi = new Date(Date.parse(days[days.length - 1]) + 12 * 864e5).toISOString().slice(0, 10);
-  // every account: an Amazon order can be paid from any card you can see
-  const { data: txns } = await admin.from("transactions").select("id, date, amount, name, merchant_name, custom_name").eq("user_id", userId).gte("date", lo).lte("date", hi).limit(5000);
-  const charges = ((txns ?? []) as AmzCharge[]).map((c) => ({ ...c, amount: Number(c.amount) }));
-  const { data: rec } = await admin.from("receipts").select("message_id, transaction_id, matched, hidden").eq("user_id", userId);
-  const mine = (rec ?? []).filter((r) => typeof r.message_id === "string" && r.message_id.startsWith("amz"));
+  // Any card or account you count can pay an Amazon order; never a switched-off one (it isn't your money). Every row,
+  // page by page: 0.5.1 asked for 5,000 and PostgREST sent the newest 1,000, so an older charge could just be missing.
+  const txns = await allRows<AmzCharge>((a, b) => admin.from("transactions").select("id, date, amount, name, merchant_name, custom_name").eq("user_id", userId).eq("tracked", true)
+    .gte("date", lo).lte("date", hi).order("id").range(a, b));
+  const charges = txns.map((c) => ({ ...c, amount: Number(c.amount) }));
+  const rec = await allRows<{ message_id: string | null; transaction_id: string | null; matched: string; hidden: boolean }>((a, b) =>
+    admin.from("receipts").select("message_id, transaction_id, matched, hidden").eq("user_id", userId).order("id").range(a, b));
+  const mine = rec.filter((r) => typeof r.message_id === "string" && r.message_id.startsWith("amz"));
   // Charges another receipt has, or one of ours you settled by hand: never reused.
-  const taken = new Set((rec ?? []).filter((r) => r.transaction_id && (!String(r.message_id ?? "").startsWith("amz") || r.matched === "hand")).map((r) => r.transaction_id as string));
+  const taken = new Set(rec.filter((r) => r.transaction_id && (!String(r.message_id ?? "").startsWith("amz") || r.matched === "hand")).map((r) => r.transaction_id as string));
   const kept = new Set(mine.filter((r) => r.matched === "hand" || r.hidden).map((r) => r.message_id as string));
   const done = new Set(mails.filter((m) => kept.has(ownId(m.id))).map((m) => m.id));
-  const { data: aff } = await admin.from("affirm_events").select("event_date, merchant").eq("user_id", userId).eq("kind", "plan").gte("event_date", since);
-  const affirmDays = new Set((aff ?? []).filter((a) => /amazon/i.test(String(a.merchant ?? ""))).map((a) => String(a.event_date)));
+  const aff = await allRows<{ event_date: string; merchant: string | null }>((a, b) =>
+    admin.from("affirm_events").select("event_date, merchant").eq("user_id", userId).eq("kind", "plan").gte("event_date", since).order("message_id").range(a, b));
+  const affirmDays = new Set(aff.filter((a) => /amazon/i.test(String(a.merchant ?? ""))).map((a) => String(a.event_date)));
   const plan = planAmazon(mails, charges, { taken, done, affirmDays, today });
 
   const want = [

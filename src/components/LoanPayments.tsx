@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { createClient } from "@/utils/supabase/client";
 
-type Pay = { id: string; label: string; counted: boolean };
+// off: the switched-off account it came out of (it doesn't count; an older Bagman linked it).
+type Pay = { id: string; label: string; counted: boolean; off?: string | null };
 type Pick = { id: string; label: string };
 
 // Bank payments that pay down a hand-added loan (an Affirm plan paid from checking). Bagman links a payment when the
@@ -69,8 +70,11 @@ export function LoanPayments({ id, match, amount, day, payment, paid, picks, cal
           <ul className="divide-y divide-line border border-line rounded-xl max-w-md">
             {paid.map((p) => (
               <li key={p.id} className="flex items-center justify-between gap-3 px-3 py-2">
-                <span className={`tabular ${p.counted ? "" : "text-muted line-through"}`}>{p.label}</span>
-                <button type="button" disabled={busy} onClick={() => link(p.id, null)} className="text-xs text-muted hover:text-ink shrink-0">Not this loan</button>
+                <span className="min-w-0">
+                  <span className={`tabular ${p.counted ? "" : "text-muted line-through"}`}>{p.label}</span>
+                  {p.off && <span className="block text-xs text-muted">Paid from {p.off}, which is switched off, so it doesn&apos;t count here. Unlink it, or switch the account on to count it.</span>}
+                </span>
+                <button type="button" disabled={busy} onClick={() => link(p.id, null)} className="text-xs text-muted hover:text-ink shrink-0">{p.off ? "Unlink" : "Not this loan"}</button>
               </li>
             ))}
           </ul>

@@ -7,7 +7,7 @@ const holding = (ticker: string, name: string, quantity: number, price: number, 
   institution_price: price, institution_price_as_of: new Date().toISOString().slice(0, 10), cost_basis: cost, quantity, currency: "USD",
   security: { ticker_symbol: ticker, name, currency: "USD" },
 });
-// A cash row with negative quantity comes back as subtype "contribution". Dates are this year, so the Optimize page has room to show.
+// A cash row with negative quantity comes back as subtype "contribution". Dates are this year, so the money plan has contribution room to show.
 const contribution = (month: number, amount: number, ticker: string) => ({
   date: `${new Date().getFullYear()}-${String(month).padStart(2, "0")}-15`, name: "Contribution", quantity: -1, price: amount, fees: 0, type: "cash", currency: "USD",
   security: { ticker_symbol: ticker, currency: "USD" },

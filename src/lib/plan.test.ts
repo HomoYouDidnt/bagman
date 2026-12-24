@@ -19,8 +19,7 @@ const facts: Facts = {
   room: [{ label: "HSA", kind: "hsa", left: 4400, deadline: "April 15, 2027", due: "2027-04-15" }, { label: "IRA", kind: "ira", left: 7500, deadline: "April 15, 2027", due: "2027-04-15" }],
   cards: {
     owned: ["Citi Double Cash"], currentEarn: 0, currentRates: rates(1),
-    best: { id: "capital-one-savor", name: "Savor", issuer: "Capital One", url: "https://www.capitalone.com/credit-cards/savor/", referral: false, fee: 0, ongoing: 600, yearOne: 800, bonus: 200, bonusReachable: true, rates: rates(1, { entertainment: 3, dining: 3, groceries: 3 }) },
-    bonusPick: null,
+    best: { id: "capital-one-savor", name: "Savor", issuer: "Capital One", url: "https://www.capitalone.com/credit-cards/savor/", fee: 0, ongoing: 600, rates: rates(1, { entertainment: 3, dining: 3, groceries: 3 }) },
   },
   rent: { name: "Avalon Apartments", yearly: 24000 }, interest90: 90, fees90: 0,
   topCategories: [], topMerchants: [], bigCharges: [],
@@ -143,7 +142,7 @@ assert.equal(sectionOf({ ref: "other:x", kind: "signup", section: "saving" }), "
 }
 
 // Links: allow-list and Bagman's own pages only.
-assert.deepEqual(allowLinks([{ label: "a", url: "https://www.netflix.com/cancelplan/" }, { label: "b", url: "https://evil.example/" }, { label: "c", url: "/cards" }, { label: "d", url: "//evil.example" }, { label: "e", url: IRS.w4 }, { label: "f", url: "https://www.irs.gov/made-up" }], facts.allowedUrls).map((l) => l.label), ["a", "c", "e"]);
+assert.deepEqual(allowLinks([{ label: "a", url: "https://www.netflix.com/cancelplan/" }, { label: "b", url: "https://evil.example/" }, { label: "c", url: "/accounts" }, { label: "d", url: "//evil.example" }, { label: "e", url: IRS.w4 }, { label: "f", url: "https://www.irs.gov/made-up" }], facts.allowedUrls).map((l) => l.label), ["a", "c", "e"]);
 
 // Parsing the AI's reply.
 const good = { ref: "negotiate:Comcast", kind: "negotiate", title: "Call Comcast", why: "You pay $960 a year.", yearly_impact: 5000, effort: "30 min", steps: ["One", "Two", "Three", "Four", "Five", "Six", "Seven"], links: [{ label: "x", url: "https://made.up/" }], confidence: "high" };
@@ -179,7 +178,7 @@ assert.equal(carried.find((m) => m.ref === "negotiate:Comcast")!.status, "todo")
 // The e2e test user: $0 available, about $13k a year of card interest, a $25k student loan, spending far above income,
 // goals "emergency fund" and "pay off debt". The plan must be advice you'd give a friend.
 {
-  const offer = (id: string, name: string, issuer: string, more: object) => ({ id, name, issuer, url: `https://example.com/${id}`, referral: false, fee: 0, ongoing: 0, yearOne: 0, bonus: null, bonusReachable: null, rates: rates(1), ...more });
+  const offer = (id: string, name: string, issuer: string, more: object) => ({ id, name, issuer, url: `https://example.com/${id}`, fee: 0, ongoing: 0, rates: rates(1), ...more });
   const user: Facts = {
     ...facts, monthlySpend: 7186, priceHikes: [], duplicates: [], idle: null, rent: null, fees90: 0, interest90: 3323,
     bills: [
@@ -197,7 +196,6 @@ assert.equal(carried.find((m) => m.ref === "negotiate:Comcast")!.status, "todo")
     cards: {
       owned: [], currentEarn: 550, currentRates: rates(1),
       best: offer("wells-fargo-active-cash", "Active Cash", "Wells Fargo", { ongoing: 1092, rates: rates(2) }),
-      bonusPick: offer("capital-one-venture", "Venture", "Capital One", { fee: 95, bonus: 750, bonusReachable: true }),
     },
     tax: { ...facts.tax!, work: "W-2 employee", dependents: "0", refunds365: 0, payments365: 744, side90: 0, sideFrom: [], losses: [], charity365: 0, studentLoan365: 1248, childcare365: 0 },
     goals: ["Build an emergency fund", "Pay off debt"],
@@ -211,7 +209,7 @@ assert.equal(carried.find((m) => m.ref === "negotiate:Comcast")!.status, "todo")
   const by = (ref: string) => ms.find((m) => m.ref === ref);
   assert.equal(ms[0].ref, "interest", "card interest is first");
   assert.ok(ms[0].yearly_impact > 6000);
-  assert.ok(!ms.some((m) => m.ref.startsWith("card:") || m.ref.startsWith("bonus:")), "no new card or bonus while paying interest with no cushion");
+  assert.ok(!ms.some((m) => m.ref.startsWith("card:")), "no new card while paying interest with no cushion");
   const k = by("room:k401")!;
   assert.equal(k.yearly_impact, 0, "401(k) max capped by the gate: nothing spare");
   assert.match(k.gate!, /Needs about \$[\d,]+ a month; you have about \$0 spare\. Pay off card interest first\./);
@@ -239,19 +237,18 @@ assert.equal(carried.find((m) => m.ref === "negotiate:Comcast")!.status, "todo")
   assert.ok(ms.every((m, i) => i === 0 || ms[i - 1].step <= m.step), "ladder order");
   assert.equal(sanity(user), null);
 
-  // The same user once the card is paid off and a cushion is there: cards come back, the bonus is one-time, the gate opens.
+  // The same user once the card is paid off and a cushion is there: the card move comes back, the gate opens.
   const ok = deterministicMoves({ ...user, interest90: 0, budget: { income: 6000, spend: 4000, cash: 6000, essentials: 1500, essentialsAll: false } });
   // A card outside the credit range gets no move; the rest of the plan is unchanged.
   const okFacts = { ...user, interest90: 0, budget: { income: 6000, spend: 4000, cash: 6000, essentials: 1500, essentialsAll: false } };
-  const noFit = deterministicMoves({ ...okFacts, cards: { ...okFacts.cards!, best: { ...okFacts.cards!.best!, fitsCredit: false }, bonusPick: { ...okFacts.cards!.bonusPick!, fitsCredit: false } } });
-  assert.ok(!noFit.some((m) => m.ref.startsWith("card:") || m.ref.startsWith("bonus:")), "no card or bonus move outside the credit range");
-  assert.deepEqual(noFit.map((m) => m.ref), ok.filter((m) => !m.ref.startsWith("card:") && !m.ref.startsWith("bonus:")).map((m) => m.ref));
-  const fitOk = deterministicMoves({ ...okFacts, cards: { ...okFacts.cards!, best: { ...okFacts.cards!.best!, fitsCredit: true }, bonusPick: { ...okFacts.cards!.bonusPick!, fitsCredit: null } } });
+  const noFit = deterministicMoves({ ...okFacts, cards: { ...okFacts.cards!, best: { ...okFacts.cards!.best!, fitsCredit: false } } });
+  assert.ok(!noFit.some((m) => m.ref.startsWith("card:")), "no card move outside the credit range");
+  assert.deepEqual(noFit.map((m) => m.ref), ok.filter((m) => !m.ref.startsWith("card:")).map((m) => m.ref));
+  const fitOk = deterministicMoves({ ...okFacts, cards: { ...okFacts.cards!, best: { ...okFacts.cards!.best!, fitsCredit: true } } });
   assert.deepEqual(fitOk.map((m) => m.ref), ok.map((m) => m.ref), "fits or no range: same moves as before");
   // Fits, but paying interest with no cushion: still gated by the ladder.
   assert.ok(!deterministicMoves({ ...user, cards: { ...user.cards!, best: { ...user.cards!.best!, fitsCredit: true } } }).some((m) => m.ref.startsWith("card:")));
-  const bonus = ok.find((m) => m.ref.startsWith("bonus:"))!;
-  assert.ok(bonus.once && bonus.yearly_impact === 750 && /\$95 yearly fee/.test(bonus.why), "bonus is once");
+  assert.ok(!ok.some((m) => m.ref.startsWith("bonus:") || /bonus/i.test(m.title)), "no sign-up bonus move, ever");
   assert.ok(ok.find((m) => m.ref.startsWith("card:"))!.once === false);
   assert.equal(ok.at(-1)!.step, 7);
   const k2 = ok.find((m) => m.ref === "room:k401")!;
@@ -287,6 +284,52 @@ assert.equal(carried.find((m) => m.ref === "negotiate:Comcast")!.status, "todo")
     for (const ref of ["overspend", "fund:starter", "goal:debt", "subs", "spike:Food and drink", "match", "tax:withholding-owed"]) assert.ok(pp.moves.some((m) => m.ref === ref), `kept ${ref}`);
     assert.equal(pp.moves[0].ref, "interest");
   }
+  // Card interest paid off and a cushion: a card the model adds may stay, a sign-up bonus never does.
+  const okMoves = deterministicMoves(okFacts);
+  const bonusReply = { moves: [
+    { ref: "other", kind: "signup", title: "Open the Venture card for a $750 bonus", why: "Worth $750.", yearly_impact: 750, effort: "30 min", steps: ["Apply", "Spend", "Pay"], confidence: "medium" },
+    { ref: "other", kind: "card", title: "Grab a sign-up bonus on a new card", why: "Worth $200 once.", yearly_impact: 200, effort: "30 min", steps: ["Apply", "Spend", "Pay"], confidence: "medium" },
+    { ref: "other", kind: "card", title: "Use the Active Cash card for groceries", why: "It earns 2% on everything.", yearly_impact: 60, effort: "5 min", steps: ["Add it", "Pay with it", "Pay in full"], confidence: "medium" },
+  ] };
+  const bp = parsePlan(JSON.stringify(bonusReply), okFacts, okMoves);
+  assert.ok(!("error" in bp));
+  if (!("error" in bp)) {
+    assert.ok(!bp.moves.some((m) => /bonus/i.test(m.title)), "sign-up bonuses dropped even when new credit is fine");
+    assert.ok(bp.moves.some((m) => m.ref === "card:wells-fargo-active-cash"), "a plain card move stays (as the code's card move)");
+    assert.equal(bp.dropped, 2);
+  }
+}
+
+// The 401(k) match can't be checked yet (from the old Optimize page): a step-3 move to find it out, US employees only.
+{
+  const base = { ...facts, match: null };
+  const ask = (matchAsk: Facts["matchAsk"], more: Partial<Facts> = {}) => deterministicMoves({ ...base, matchAsk, ...more }).find((m) => m.ref === "match:check");
+  const none = ask("no-profile")!;
+  assert.ok(none, "no match in the profile: ask");
+  assert.equal(none.step, 3);
+  assert.equal(none.section, "saving");
+  assert.equal(none.yearly_impact, 0, "finding out saves nothing by itself");
+  assert.match(none.title, /Find out your employer's 401\(k\) match/);
+  assert.match(none.why, /doesn't say whether your employer matches/);
+  assert.equal(none.message?.to, "HR");
+  assert.deepEqual(none.links.map((l) => l.url), ["/plan#profile"]);
+  assert.equal(allowLinks(none.links, facts.allowedUrls).length, 1, "its link passes the allow-list");
+  assert.match(ask("not-sure")!.why, /not sure about your 401\(k\) match/);
+  const pay = ask("no-pay")!;
+  assert.match(pay.title, /income range/);
+  assert.equal(pay.message, undefined, "no HR email when only the income range is missing");
+  assert.equal(ask(null), undefined);
+  assert.equal(ask(undefined), undefined, "older callers: nothing");
+  assert.equal(ask("no-profile", { country: "GB" }), undefined, "US only");
+  assert.equal(ask("no-profile", { tax: { ...facts.tax!, work: "Self-employed" } }), undefined, "no employer");
+  assert.equal(ask("no-profile", { tax: { ...facts.tax!, work: "Not working" } }), undefined);
+  assert.ok(ask("no-profile", { tax: null }), "no tax facts: still ask");
+  // A known match gap wins: the real match move, not the question.
+  const both = deterministicMoves({ ...facts, matchAsk: "no-profile" });
+  assert.ok(both.some((m) => m.ref === "match") && !both.some((m) => m.ref === "match:check"));
+  // The model can't drop it: steps 1 to 6 are pinned.
+  const pr = parsePlan(JSON.stringify({ moves: [{ ...JSON.parse(JSON.stringify(moves[0])), ref: moves[0].ref }] }), { ...base, matchAsk: "no-profile" }, deterministicMoves({ ...base, matchAsk: "no-profile" }));
+  assert.ok(!("error" in pr) && pr.moves.some((m) => m.ref === "match:check"), "kept when the model leaves it out");
 }
 
 // The dashboard's one sentence of why: a dollar figure the title doesn't have.

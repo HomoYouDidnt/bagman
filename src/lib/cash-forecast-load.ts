@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { allRows } from "@/lib/all-rows";
 import { addDays, shiftMonth } from "@/lib/bills-calendar";
 import { loadCalendar } from "@/lib/bills-calendar-load";
 import { cashForecast, everydayPace, type Forecast } from "@/lib/cash-forecast";
@@ -15,18 +16,19 @@ export async function loadForecast(supabase: SupabaseClient, uid: string, today:
   const months: string[] = [];
   for (let m = month; m <= addDays(today, SPAN).slice(0, 7); m = shiftMonth(m, 1)) months.push(m);
   const since = new Date(Date.parse(`${today}T00:00:00Z`) - PACE_DAYS * 864e5).toISOString().slice(0, 10);
-  const [cals, { data: accounts, error }, { data: spent, error: e2 }] = await Promise.all([
+  const [cals, { data: accounts, error }, spent] = await Promise.all([
     Promise.all(months.map((m) => loadCalendar(supabase, uid, m, today))),
-    supabase.from("accounts").select("type, subtype, included, balance:home_balance").eq("user_id", uid).eq("type", "depository"),
-    supabase.from("transactions").select("name, merchant_name, custom_name, amount, category:categories(kind), account:accounts!inner(type)")
-      .eq("user_id", uid).eq("tracked", true).eq("ignored", false).eq("account.type", "depository").gt("amount", 0).gte("date", since).lte("date", today).limit(5000),
+    supabase.from("accounts").select("type, subtype, included, balance:home_balance").eq("user_id", uid).eq("type", "depository").eq("included", true),
+    // Every charge in the 8 weeks, page by page (0.5.1 asked for 5,000 and PostgREST sent 1,000).
+    allRows<unknown>((a, b) => supabase.from("transactions").select("name, merchant_name, custom_name, amount, category:categories(kind), account:accounts!inner(type)")
+      .eq("user_id", uid).eq("tracked", true).eq("ignored", false).eq("account.type", "depository").gt("amount", 0).gte("date", since).lte("date", today).order("id").range(a, b)),
   ]);
-  if (error || e2) throw new Error((error ?? e2)!.message);
+  if (error) throw new Error(error.message);
   const cash = leftBalances((accounts ?? []) as LeftAccount[]).cash;
   if (cash == null) return null;
   const events = cals.flatMap((c) => c.events);
   type T = { name: string; merchant_name: string | null; custom_name: string | null; amount: number; category: { kind: string } | { kind: string }[] | null };
-  const rows = ((spent ?? []) as unknown as T[]).filter((t) => (Array.isArray(t.category) ? t.category[0] : t.category)?.kind === "spend");
+  const rows = (spent as T[]).filter((t) => (Array.isArray(t.category) ? t.category[0] : t.category)?.kind === "spend");
   const names = events.map((e) => e.name);
   const perDay = everydayPace(rows.map((t) => ({ name: t.custom_name ?? t.merchant_name ?? t.name, names: [t.merchant_name, t.name], amount: Number(t.amount) })), names, PACE_DAYS);
   return cashForecast({ cash, events, today, perDay, days: SPAN });

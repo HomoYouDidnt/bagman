@@ -12,6 +12,7 @@ export default async function Rules() {
     supabase.from("rules").select(RULE_COLS).order("created_at", { ascending: false }),
     categories(),
     allTags(),
+    // every account: a rule can file charges on any account
     supabase.from("accounts").select("id, name, custom_name, mask").eq("user_id", user!.id).order("name"),
     // Own rows only, paged past the 1000-row cap, so each count is every transaction the rule matches.
     // every account: a rule files charges on every account, so it counts them all

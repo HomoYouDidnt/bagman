@@ -13,7 +13,7 @@ const clean = (s: string) => s.replace(/[^0-9.]/g, "");
 
 // Named funds on their own page. Every change goes through act() (lib/actions), so it shows in Activity with Undo and
 // Ask Bagman can make the same changes at your request. No real money moves.
-export function FundsCard({ funds, accounts, missing }: { funds: FundView[]; accounts: FundAccount[]; missing: boolean }) {
+export function FundsCard({ funds, accounts, off = [], missing }: { funds: FundView[]; accounts: FundAccount[]; off?: { id: string; name: string }[]; missing: boolean }) {
   const { money0 } = useMoney();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -27,7 +27,7 @@ export function FundsCard({ funds, accounts, missing }: { funds: FundView[]; acc
     setBusy(false);
     return r.ok;
   };
-  const acctName = (id: string | null | undefined) => accounts.find((a) => a.id === id)?.name ?? "an account";
+  const acctName = (id: string | null | undefined) => accounts.find((a) => a.id === id)?.name ?? off.find((a) => a.id === id)?.name ?? "an account";
   const target = amountOf(form.target), start = amountOf(form.saved);
   const formOk = form.name.trim() && target != null && target > 0 && (start == null || start >= 0);
 
@@ -122,8 +122,8 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span>
-          {/* "+ $0 from Savings" read as a mistake: say why the account adds nothing (a fund before it took the balance, or it's empty). */}
-          {money0(f.saved)} put aside{f.account_id ? (f.fromAccount > 0 ? ` + ${money0(f.fromAccount)} from ${acctName(f.account_id)}` : f.saved >= f.target ? "" : `, nothing left in ${acctName(f.account_id)} to count`) : ""}{f.left > 0 ? `, ${money0(f.left)} to go` : ""}
+          {/* "+ $0 from Savings" read as a mistake: say why the account adds nothing (switched off, a fund before it took the balance, or it's empty). */}
+          {money0(f.saved)} put aside{f.account_id ? (f.accountOff ? `. ${acctName(f.account_id)} is switched off, so its balance doesn't count. Switch it on in Accounts, or pick another account in Edit` : f.fromAccount > 0 ? ` + ${money0(f.fromAccount)} from ${acctName(f.account_id)}` : f.saved >= f.target ? "" : `, nothing left in ${acctName(f.account_id)} to count`) : ""}{f.left > 0 ? `, ${money0(f.left)} to go` : ""}
         </span>
         <span className="flex gap-3">
           <button type="button" className="underline underline-offset-2 hover:text-ink" disabled={busy} onClick={() => setMode(mode === "add" ? "" : "add")}>Add money</button>
@@ -157,9 +157,9 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
             <label className="space-y-1"><span className="text-muted">Put aside</span>
               <input className="input w-full tabular" inputMode="decimal" value={edit.saved} disabled={busy} onChange={(e) => setEdit({ ...edit, saved: clean(e.target.value) })} />
             </label>
-            {accounts.length > 0 && (
+            {(accounts.length > 0 || f.accountOff) && (
               <label className="space-y-1 sm:col-span-2"><span className="text-muted">Count a savings account&apos;s balance</span>
-                <AccountPick accounts={accounts} value={edit.account} disabled={busy} onChange={(v) => setEdit({ ...edit, account: v })} />
+                <AccountPick accounts={accounts} value={edit.account} off={f.accountOff && f.account_id ? { id: f.account_id, name: acctName(f.account_id) } : undefined} disabled={busy} onChange={(v) => setEdit({ ...edit, account: v })} />
               </label>
             )}
           </div>
@@ -174,11 +174,13 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
   );
 }
 
-function AccountPick({ accounts, value, disabled, onChange }: { accounts: FundAccount[]; value: string; disabled: boolean; onChange: (v: string) => void }) {
+// off: the switched-off account this fund still points at, shown so the box reads right; it can't be picked again.
+function AccountPick({ accounts, value, off, disabled, onChange }: { accounts: FundAccount[]; value: string; off?: { id: string; name: string }; disabled: boolean; onChange: (v: string) => void }) {
   const { money0 } = useMoney();
   return (
     <select className="select w-full" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
       <option value="">No account, just what I mark</option>
+      {off && <option value={off.id} disabled>{off.name} (switched off, counts $0)</option>}
       {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}{a.balance != null ? ` (${money0(a.balance)})` : ""}</option>)}
     </select>
   );

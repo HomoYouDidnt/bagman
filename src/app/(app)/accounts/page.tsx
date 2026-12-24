@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AccountEdit } from "@/components/AccountEdit";
 import { AccountToggle } from "@/components/AccountToggle";
 import { HoldingFee } from "@/components/HoldingFee";
+import { QuietBanks } from "@/components/QuietBanks";
 import { CardArt } from "@/components/CardArt";
 import { Merchant } from "@/components/Merchant";
 import { ownedCards } from "@/lib/cards";
@@ -60,6 +61,7 @@ export default async function Accounts() {
       .from("plaid_items")
       .select("id, institution_name, institution_logo, institution_color, last_synced_at, consent_expires_at, created_at, status, error, provider, accounts(id, name, official_name, custom_name, mask, type, subtype, current_balance, currency, home:home_balance, included, holdings(id, name, ticker, type, quantity, value, cost_basis))")
       .order("created_at"),
+    // every account: Accounts lists every account with its Include in totals switch
     supabase.from("accounts").select("id, name, custom_name, mask, type, subtype, current_balance:balance, currency, home:home_balance, included").eq("manual", true).eq("user_id", user!.id),
   ]);
   const items = (data ?? []) as unknown as Item[];
@@ -162,6 +164,8 @@ export default async function Accounts() {
           </div>
         );
       })}
+
+      {!!items.length && <QuietBanks />}
 
       {!!items.length && (
         <div className="space-y-3">

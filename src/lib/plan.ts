@@ -23,7 +23,6 @@ export const KIND_LABEL: Record<Kind, string> = {
 // What a move is about: its colour and icon on the page.
 export const SECTIONS = ["spending", "debt", "saving", "tax", "bills", "cards"] as const;
 export type Section = (typeof SECTIONS)[number];
-export const SECTION_LABEL: Record<Section, string> = { spending: "Spending", tax: "Taxes", debt: "Debt and interest", bills: "Bills and subscriptions", cards: "Cards and rewards", saving: "Saving and investing" };
 // Code-built moves set their own section; a move the AI adds (or a row from before 0019) falls back on its ref, then its kind.
 export function sectionOf(m: { ref?: string | null; kind: Kind; section?: string | null }): Section {
   if (m.section && (SECTIONS as readonly string[]).includes(m.section)) return m.section as Section;
@@ -38,9 +37,6 @@ export function sectionOf(m: { ref?: string | null; kind: Kind; section?: string
 // The priority ladder: the usual order in mainstream personal-finance guidance. The page sorts and groups by it.
 export const STEPS = [1, 2, 3, 4, 5, 6, 7] as const;
 export type Step = (typeof STEPS)[number];
-export const STEP_LABEL: Record<Step, string> = {
-  1: "Stop the bleeding", 2: "Starter emergency fund", 3: "Employer match", 4: "Pay off debt", 5: "Full emergency fund", 6: "Tax-advantaged saving", 7: "Smaller wins",
-};
 // Rows from before 0021 (and moves the AI adds) get their step from the ref.
 export function stepOf(m: { ref?: string | null; kind: Kind; step?: number | null }): Step {
   if (m.step && (STEPS as readonly number[]).includes(m.step)) return m.step as Step;
@@ -77,7 +73,7 @@ export type Bill = {
   nextDate: string | null;
   sub?: boolean; // a subscription, not rent, utilities or a loan (the Recurring page's split)
 };
-export type CardOffer = { id: string; name: string; issuer: string; url: string; referral: boolean; fee: number; ongoing: number; yearOne: number; bonus: number | null; bonusReachable: boolean | null; rates: Record<Cat, number>; fitsCredit?: boolean | null };
+export type CardOffer = { id: string; name: string; issuer: string; url: string; fee: number; ongoing: number; rates: Record<Cat, number>; fitsCredit?: boolean | null };
 export type Facts = {
   today: string;
   country: string; // ISO code
@@ -89,8 +85,10 @@ export type Facts = {
   duplicates: { group: string; merchants: string[]; monthly: number; cheapestYearly: number }[];
   idle: { cash: number; excess: number; gain: number } | null; // gain = high-yield minus big-bank interest a year
   match: { cap: [number, number]; pct: number; guessed: boolean; gapLow: number; gapHigh: number } | null; // guessed: their rate is unknown, pct is a common one
+  // US only: the 401(k) match can't be checked yet, and why (insights.ts matchCheck). Optional: older callers omit it.
+  matchAsk?: "no-profile" | "not-sure" | "no-pay" | null;
   room: { label: string; kind: string; left: number; deadline: string; due: string }[];
-  cards: { owned: string[]; currentEarn: number; currentRates: Record<Cat, number>; best: CardOffer | null; bonusPick: CardOffer | null } | null;
+  cards: { owned: string[]; currentEarn: number; currentRates: Record<Cat, number>; best: CardOffer | null } | null;
   rent: { name: string; yearly: number } | null;
   interest90: number; // card interest charged in the last 90 days
   fees90: number; // bank fees in the last 90 days
@@ -219,7 +217,7 @@ export function deterministicMoves(f: Facts, money: Money = usd): Move[] {
       why: `You paid ${money(f.interest90)} in card interest in 90 days, about ${money(f.interest90 * 365 / 90)} a year. Counted at half, since paying down takes time.`,
       steps: ["List each card's balance and interest rate.", "Pay at least the full statement balance on new spending.", "Put every spare dollar on the highest-rate card first.", "Call the issuer and ask for a lower rate.", "Don't open new cards until the balance is gone."],
       message: { to: "Your card issuer", channel: "call", body: "Hi, I've been a customer for a while and I'm paying down my balance. Can you lower my interest rate? If not, is there a hardship or payment plan that would lower it?" },
-      links: [{ label: "See your cards", url: "/cards" }, { label: "See your accounts", url: "/accounts" }],
+      links: [{ label: "See your accounts", url: "/accounts" }],
     });
   if (f.fees90 >= 10)
     add({
@@ -319,6 +317,20 @@ export function deterministicMoves(f: Facts, money: Money = usd): Move[] {
       message: { to: "HR", channel: "email", subject: "Question about the 401(k) match", body: "Hi,\n\nCould you tell me how the 401(k) match works: the percent of pay it matches up to, and when it vests? I want to make sure I contribute enough to get all of it.\n\nThanks,\n[Your name]" },
     });
   }
+  // The match can't be checked yet (from the old Optimize page's 401(k) card). Not for someone who works for themselves or not at all.
+  else if (f.matchAsk && f.country === "US" && f.tax?.work !== "Self-employed" && f.tax?.work !== "Not working")
+    add({
+      ref: "match:check", kind: "signup", step: 3, confidence: "low", effort: "5 min", yearly_impact: 0,
+      title: f.matchAsk === "no-pay" ? "Add your income range to check your 401(k) match" : "Find out your employer's 401(k) match",
+      why: f.matchAsk === "no-profile" ? "Your money profile doesn't say whether your employer matches 401(k) contributions, so Bagman can't tell if you get all of it."
+        : f.matchAsk === "not-sure" ? "Your profile says you're not sure about your 401(k) match. An unclaimed match is free money left behind."
+        : "No paychecks found yet, so Bagman can't estimate your pay or what the match is worth.",
+      steps: f.matchAsk === "no-pay"
+        ? ["Open your money profile.", "Pick your household income range.", "Save, then run the plan again."]
+        : ["Check your benefits portal, or ask HR, for the match rate and the most of your pay it matches.", "Pick your match in your money profile.", "Save, then run the plan again."],
+      links: [{ label: "Open your money profile", url: "/plan#profile" }],
+      ...(f.matchAsk === "no-pay" ? {} : { message: { to: "HR", channel: "email" as const, subject: "Question about the 401(k) match", body: "Hi,\n\nCould you tell me how the 401(k) match works: the percent of pay it matches up to, and when it vests? I want to make sure I contribute enough to get all of it.\n\nThanks,\n[Your name]" } }),
+    });
 
   // 4. Pay off debt, when it's a stated goal.
   const debts = (f.debts ?? []).filter((d) => d.balance >= 1);
@@ -404,7 +416,7 @@ export function deterministicMoves(f: Facts, money: Money = usd): Move[] {
     });
   }
 
-  // 7. Smaller wins: cards and bonuses only with no card interest and a starter fund. New credit otherwise is left out.
+  // 7. Smaller wins: a card only with no card interest and a starter fund. New credit otherwise is left out.
   // Never a card outside the user's credit range (fitsCredit false).
   const c = f.cards;
   if (c?.best && L.creditOk && c.best.fitsCredit !== false) {
@@ -420,14 +432,6 @@ export function deterministicMoves(f: Facts, money: Money = usd): Move[] {
         links: [{ label: `Apply for ${best.name}`, url: best.url }],
       });
   }
-  if (c?.bonusPick?.bonus && c.bonusPick.bonusReachable && L.creditOk && c.bonusPick.fitsCredit !== false)
-    add({
-      ref: `bonus:${c.bonusPick.id}`, kind: "signup", step: 7, once: true, confidence: "medium", effort: "30 min", yearly_impact: c.bonusPick.bonus,
-      title: `Earn the ${c.bonusPick.issuer} ${c.bonusPick.name} sign-up bonus`,
-      why: `Worth about ${money(c.bonusPick.bonus)} once, and your usual spending reaches the minimum in time.${c.bonusPick.fee ? ` The card has a ${money(c.bonusPick.fee)} yearly fee.` : ""}`,
-      steps: ["Read the bonus terms on the issuer's page.", "Apply only if you can pay the card in full each month.", "Track your spending until you pass the minimum.", "Set autopay to the full balance."],
-      links: [{ label: `Apply for ${c.bonusPick.name}`, url: c.bonusPick.url }],
-    });
 
   if (f.idle && f.idle.gain >= 20)
     add({
@@ -624,7 +628,7 @@ function taxMoves(f: Facts, t: NonNullable<Facts["tax"]>, money: Money, add: (m:
 const norm = (u: string) => u.trim().replace(/\/+$/, "");
 export function allowLinks(links: { label: string; url: string }[] | null | undefined, allowed: string[]) {
   const ok = new Set([...allowed, ...Object.values(IRS)].map(norm));
-  return (links ?? []).filter((l) => ok.has(norm(l.url)) || /^\/(plan|cards|recurring|optimize|insights|accounts|budgets|transactions|spending|settings)(\/|\?|#|$)/.test(l.url));
+  return (links ?? []).filter((l) => ok.has(norm(l.url)) || /^\/(plan|recurring|accounts|budgets|transactions|spending|settings)(\/|\?|#|$)/.test(l.url));
 }
 
 const clean = (s: string) => s.replace(/\s*[—–]\s*/g, ", ").trim();
@@ -649,8 +653,9 @@ export function sameNumbers(text: string, cand: Move) {
 }
 const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9()]{4,}/g) ?? []);
 const overlaps = (a: string, b: string) => { const w = words(b); return [...words(a)].some((x) => w.has(x)); };
-// New credit the model might add on its own.
+// New credit the model might add on its own. A sign-up bonus never: the plan has no bonus moves.
 const CREDIT = /\b(card|bonus|credit|balance transfer|apply)\b/i;
+const BONUS = /\b(sign[- ]?up|welcome|intro(ductory)?)\s+(bonus|offer)\b|\bbonus\b.*\bcard\b|\bcard\b.*\bbonus\b/i;
 const TAX_ADVANTAGED = /401\(?k\)?|\bira\b|\bhsa\b|403\(?b\)?/i;
 
 // The AI's reply -> valid moves. Bad moves are dropped one by one; an unreadable reply is an error (the caller retries once).
@@ -684,7 +689,7 @@ export function parsePlan(text: string, f: Facts, candidates: Move[]): { summary
     // A candidate the model kept under a new ref: same kind and section, a shared word in the title, not named elsewhere.
     const sec = sectionOf({ ref: d.ref, kind: d.kind, section: d.section });
     const cand = byRef.get(d.ref) ?? candidates.find((c) => !seen.has(c.ref) && !named.has(c.ref) && c.kind === d.kind && c.section === sec && overlaps(c.title, d.title));
-    if (!cand && !L.creditOk && (d.kind === "card" || d.kind === "signup") && CREDIT.test(`${d.title} ${d.why}`) && !/interest/i.test(d.title)) { dropped++; continue; }
+    if (!cand && (d.kind === "card" || d.kind === "signup") && (BONUS.test(`${d.title} ${d.why}`) || (!L.creditOk && CREDIT.test(`${d.title} ${d.why}`) && !/interest/i.test(d.title)))) { dropped++; continue; }
     const ref = cand ? cand.ref : `other:${d.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)}`;
     if (seen.has(ref)) { dropped++; continue; }
     seen.add(ref);
@@ -724,9 +729,9 @@ export const PLAN_SYSTEM = `You are Bagman AI, the money assistant inside Bagman
 Use only the facts given. Every number in "why" must come from the facts. Never invent prices, offers, phone numbers, email addresses or URLs.
 Never say Bagman will do something for the user: give the steps they take. Bagman never files taxes, pays the IRS or changes withholding: tax moves are steps, drafts and links only.
 Tax moves (kind "tax") use only the figures in their candidate. Never add a tax rule, limit, rate or date that isn't in the candidates or facts, and never apply US tax rules outside the US. A move with yearly_impact 0 stays 0: a smaller refund or a paid estimate is not savings.
-Follow the priority ladder. Each candidate has a "step": 1 stop the bleeding (card interest, fees, spending above income), 2 a starter emergency fund, 3 the employer 401(k) match, 4 the rest of the debt, 5 a full emergency fund, 6 HSA, IRA and 401(k) room, 7 smaller wins (cards, bonuses, switching providers). Keep each candidate's step; the plan is ordered by it.
+Follow the priority ladder. Each candidate has a "step": 1 stop the bleeding (card interest, fees, spending above income), 2 a starter emergency fund, 3 the employer 401(k) match, 4 the rest of the debt, 5 a full emergency fund, 6 HSA, IRA and 401(k) room, 7 smaller wins (cards, switching providers). Keep each candidate's step; the plan is ordered by it.
 The affordability gate is already applied in code: a candidate's yearly_impact is only what the user can fund, and "gate" says why it is lower. Never raise it, never tell the user to put in more than the candidate says, and never drop a gate's point from the why.
-Never recommend a new credit card, a sign-up bonus, a balance transfer card or any new credit while the user pays card interest or has no starter emergency fund ("new_credit_ok" false). Card and bonus moves you add then are dropped.
+Never suggest a card sign-up bonus or welcome offer. Never recommend a new credit card, a balance transfer card or any new credit while the user pays card interest or has no starter emergency fund ("new_credit_ok" false). Card moves you add then are dropped.
 Never contradict a candidate's numbers: a rewrite may round a dollar figure the candidate has, never bring a new one. "once" means the value comes once, not every year; keep that wording.
 You get candidate moves already worked out in code. Every candidate in steps 1 to 6, and every one worth $100 a year or more, must stay as its own move with its own ref (improve its wording); you may merge or drop the smaller ones in step 7, improve the wording, steps and drafted messages, and add at most 3 more moves only when the facts clearly show them (for example a large charge that looks shared with a friend, so a message asking them to settle up). No generic tips.
 Reply with ONLY one JSON object, no prose, no code fence:

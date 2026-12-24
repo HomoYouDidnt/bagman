@@ -5,6 +5,7 @@ import { cache } from "react";
 import { dayIn, fmtFor, setFmtScope, US_FMT, type Fmt } from "@/lib/format";
 import { ensureRates } from "@/lib/fx";
 import { typicalMonth } from "@/lib/insights";
+import { allRows } from "@/lib/all-rows";
 import { expandSplits } from "@/lib/splits";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createClient } from "@/utils/supabase/server";
@@ -27,13 +28,13 @@ export type Txn = {
   category_id: string | null;
   plaid_category?: string | null;
   category: Category | null;
-  account: { id: string; name: string; custom_name?: string | null; mask: string | null; included: boolean; owner_label?: string | null; type?: string | null } | null;
+  account: { id: string; name: string; custom_name?: string | null; mask: string | null; included: boolean; type?: string | null } | null;
   receipts?: { id: string }[]; // receipts matched to this charge (migration 0039)
   splits?: { id: string; amount: number; category_id: string | null; note: string | null; category: Category | null }[]; // parts in other categories (migration 0042)
 };
 
 export const TXN_SELECT =
-  "id, date, amount, name, merchant_name, custom_name, logo_url, pending, note, ignored, tags, manual, currency, category_id, plaid_category, category:categories(id, key, label, icon, color, kind), account:accounts(id, name, custom_name, mask, included, owner_label, type), splits:transaction_splits(id, amount, category_id, note, category:categories(id, key, label, icon, color, kind))";
+  "id, date, amount, name, merchant_name, custom_name, logo_url, pending, note, ignored, tags, manual, currency, category_id, plaid_category, category:categories(id, key, label, icon, color, kind), account:accounts(id, name, custom_name, mask, included, type), splits:transaction_splits(id, amount, category_id, note, category:categories(id, key, label, icon, color, kind))";
 // The lists you click through also show which charges have a receipt (migration 0039).
 export const TXN_SELECT_LIST = `${TXN_SELECT}, receipts(id)`;
 
@@ -80,27 +81,19 @@ export const today = cache(async () => dayIn(await userTz()));
 export const HIDE_COOKIE = "hide_amounts";
 export const amountsHidden = cache(async () => (await cookies()).get(HIDE_COOKIE)?.value === "1");
 
-type Page = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>;
-// PostgREST returns at most 1000 rows per request; this asks page by page until a short one. The query needs a stable order.
-export async function allRows<T>(page: (from: number, to: number) => Page) {
-  const out: T[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await page(from, from + 999);
-    if (error) throw new Error(error.message);
-    out.push(...((data ?? []) as T[]));
-    if ((data?.length ?? 0) < 1000) return out;
-  }
-}
+export { allRows } from "@/lib/all-rows";
 
-// The signed-in user's own transactions from gte (and before lt). Partner-shared rows are left out: they are not your money.
+// The signed-in user's own transactions from gte (and before lt), newest first (then by id).
 // Split charges come back as their pieces (expandSplits), so spending and budgets add each part to its own category.
+// Read by id so allRows pages by key, then put in date order here (the same order the database would give).
 export async function transactionsSince(gte: string, lt?: string) {
   const { supabase, user } = await getUser();
-  return expandSplits(await allRows<Txn>((from, to) => {
+  const rows = await allRows<Txn>((from, to) => {
     let q = supabase.from("transactions").select(TXN_SELECT).eq("user_id", user!.id).eq("tracked", true).gte("date", gte);
     if (lt) q = q.lt("date", lt);
-    return q.order("date", { ascending: false }).order("id").range(from, to);
-  }));
+    return q.order("id").range(from, to);
+  });
+  return expandSplits(rows.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 }
 
 // Totals from SQL (migration 0014), own rows only, same rules as isSpend / isIncome. income is money in, positive.
@@ -111,19 +104,14 @@ export async function moneyByMonth(supabase: SupabaseClient, start: string, end?
   if (error) throw new Error(error.message);
   return ((data ?? []) as MonthRow[]).map((r) => ({ ...r, spend: Number(r.spend), income: Number(r.income), n: Number(r.n) }));
 }
-export async function spendByDay(supabase: SupabaseClient, start: string, end?: string) {
-  const { data, error } = await supabase.rpc("spend_by_day", { start_date: start, end_date: end ?? null });
-  if (error) throw new Error(error.message);
-  return ((data ?? []) as { day: string; spend: number }[]).map((r) => ({ day: r.day, spend: Number(r.spend) }));
-}
 // The user's typical month: income and spend averaged over the last 3 full months (typicalMonth in insights.ts has
 // the rule). The one source for "about $X a month" income on every page. Null until there is a full month.
 export async function typicalMonthly(supabase: SupabaseClient, userId: string, today: string) {
   const [y, m] = today.split("-").map(Number);
   const [rows, { data }] = await Promise.all([
     moneyByMonth(supabase, new Date(Date.UTC(y, m - 4, 1)).toISOString().slice(0, 10)),
-    // every account: only the date your history starts
-    supabase.from("transactions").select("date").eq("user_id", userId).order("date").limit(1),
+    // The date your history starts, on accounts you count (a switched-off account's older rows would stretch it).
+    supabase.from("transactions").select("date").eq("user_id", userId).eq("tracked", true).order("date").limit(1),
   ]);
   return typicalMonth(rows, today, (data?.[0]?.date as string | undefined) ?? null);
 }
@@ -149,8 +137,9 @@ export async function savedByMonth(supabase: SupabaseClient, userId: string, sta
   if (savings.length)
     for (const t of await allRows<{ date: string; amount: number }>((a, b) => supabase.from("transactions").select("date, amount").eq("tracked", true).eq("ignored", false).gte("date", start).lte("date", end).in("account_id", savings).order("id").range(a, b))) add(t.date, -Number(t.amount));
   if (invest.length) {
-    const { data } = await supabase.from("investment_transactions").select("date, amount, subtype").gte("date", start).lte("date", end).in("account_id", invest);
-    for (const t of data ?? []) if (t.subtype === "contribution") add(t.date, Math.abs(Number(t.amount)));
+    const rows = await allRows<{ date: string; amount: number; subtype: string | null }>((a, b) => supabase.from("investment_transactions").select("date, amount, subtype, account:accounts!inner(included)")
+      .eq("account.included", true).gte("date", start).lte("date", end).in("account_id", invest).order("id").range(a, b));
+    for (const t of rows) if (t.subtype === "contribution") add(t.date, Math.abs(Number(t.amount)));
   }
   return by;
 }

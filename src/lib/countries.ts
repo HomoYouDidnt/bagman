@@ -1,9 +1,9 @@
 // Every country Bagman supports: currency, locale, which bank-data providers work there, and which local
-// money features apply. The single source the onboarding, formatting, bank linking and Optimize pages read.
+// money features apply. The single source the onboarding, formatting, bank linking and the money plan read.
 // No "@/" imports so tests run with plain node.
 
 export type Provider = "plaid" | "akahu" | "enablebanking" | "basiq" | "belvo" | "csv";
-// Which tax-advantaged account set Optimize shows (src/lib/invest.ts per-country modules).
+// Which tax-advantaged account set the money plan shows (src/lib/invest.ts per-country modules).
 export type TaxModule = "us" | "nz" | "au" | "uk" | "ca" | "in" | "ie" | "none";
 
 export type Country = {
@@ -13,7 +13,7 @@ export type Country = {
   locale: string; // BCP 47, for number and date formatting
   providers: Provider[]; // in the order the Add account screen offers them; "csv" always last
   tax: TaxModule;
-  cards: boolean; // the Cards page (US card catalogue) applies
+  cards: boolean; // the US card catalogue applies (card ideas on Recurring and in the plan)
   regionLabel?: string; // what the profile calls a state/province/region, if it matters for tax
 };
 

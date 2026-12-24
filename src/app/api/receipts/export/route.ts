@@ -1,4 +1,4 @@
-import { accountName } from "@/lib/data";
+import { accountName, allRows } from "@/lib/data";
 import { csv, safeName } from "@/lib/receipts";
 import { readStored } from "@/lib/receipt-store";
 import type { FileRef } from "@/lib/receipt-sync";
@@ -22,15 +22,17 @@ export async function GET(request: Request) {
   const sp = new URL(request.url).searchParams;
   const from = DAY.test(sp.get("from") ?? "") ? sp.get("from")! : null;
   const to = DAY.test(sp.get("to") ?? "") ? sp.get("to")! : null;
-  let q = supabase.from("receipts")
-    .select("receipt_date, merchant, amount, tax, note, source, order_ref, files, transaction:transactions(date, amount, name, merchant_name, custom_name, category:categories(label), account:accounts(name, custom_name, mask))")
-    .eq("hidden", false).order("receipt_date", { ascending: true, nullsFirst: true }).limit(5000);
-  if (from) q = q.gte("receipt_date", from);
-  if (to) q = q.lte("receipt_date", to);
-  if (sp.get("tax") === "1") q = q.eq("tax", true);
-  const { data, error } = await q;
-  if (error) return new Response("Couldn't read your receipts.", { status: 500 });
-  const rows = (data ?? []) as unknown as Row[];
+  // Every receipt in the dates, page by page (0.5.1 asked for 5,000 and PostgREST sent 1,000).
+  const rows = await allRows<Row>((a, b) => {
+    let q = supabase.from("receipts")
+      .select("receipt_date, merchant, amount, tax, note, source, order_ref, files, transaction:transactions(date, amount, name, merchant_name, custom_name, category:categories(label), account:accounts(name, custom_name, mask))")
+      .eq("hidden", false);
+    if (from) q = q.gte("receipt_date", from);
+    if (to) q = q.lte("receipt_date", to);
+    if (sp.get("tax") === "1") q = q.eq("tax", true);
+    return q.order("receipt_date", { ascending: true, nullsFirst: true }).order("id").range(a, b);
+  }).catch(() => null);
+  if (!rows) return new Response("Couldn't read your receipts.", { status: 500 });
 
   const out: { name: string; data: Uint8Array }[] = [];
   const used = new Set<string>();

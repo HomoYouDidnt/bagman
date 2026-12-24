@@ -1,6 +1,5 @@
 "use client";
 
-import { CirclePlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { usePlaidLink } from "react-plaid-link";
@@ -124,15 +123,6 @@ export function AkahuButton({ primary = false }: { primary?: boolean }) {
       </button>
       {error && <span className="text-xs text-bad">{error}</span>}
     </span>
-  );
-}
-
-export function AddAccountLink() {
-  const { start, busy } = useLinkBank();
-  return (
-    <button onClick={() => start()} disabled={busy} className="flex items-center gap-2 text-[15px] hover:opacity-70">
-      {busy ? "Linking..." : "Add"} <CirclePlus size={20} strokeWidth={1.5} />
-    </button>
   );
 }
 

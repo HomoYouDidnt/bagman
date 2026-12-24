@@ -2,7 +2,6 @@
 // new one (QUARTERLY, 0.4.5) can't count as monthly on one page and vanish on another. No "@/" imports: lib tests
 // run it directly. A test (recurring-reads.test.ts) fails if any other file keeps its own table.
 export const FREQS = ["WEEKLY", "BIWEEKLY", "SEMI_MONTHLY", "MONTHLY", "QUARTERLY", "ANNUALLY"] as const;
-export type Freq = (typeof FREQS)[number];
 export const PER_YEAR: Record<string, number> = { WEEKLY: 52, BIWEEKLY: 26, SEMI_MONTHLY: 24, MONTHLY: 12, QUARTERLY: 4, ANNUALLY: 1 };
 // Days between charges: weekly ones step by it; every schedule is judged stopped after half again this long
 // with no charge (isStale in recurring-find.ts, used by the calendar and the Recurring page alike).

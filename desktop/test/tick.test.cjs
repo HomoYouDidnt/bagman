@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote } = require("../lib/tick.cjs");
+const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, newQuietAlerts, quietAlertText, quietLine, offGap, offNote } = require("../lib/tick.cjs");
 
 const result = {
   today: "2026-12-09",
@@ -170,4 +170,46 @@ test("the catch-up note says how long, and the start-at-sign-in tip only when it
   assert.match(off.body, /Start Bagman when I sign in to Windows/);
   assert.doesNotMatch(offNote(4.7 * 864e5, "2026-12-16T17:00:00Z", true).body, /sign in to Windows/);
   assert.match(offNote(1.6 * 864e5, "2026-12-19T17:00:00Z", true).body, /more than a day/);
+});
+
+// A bank that went quiet (src/lib/quiet-bank.ts): the link said it was fine and the account stopped showing anything.
+test("a quiet bank is shown once per quiet spell, and again for the next spell", () => {
+  const chk = { key: "acct:a1:2026-12-03", kind: "account", bank: "Sample Bank", account: "Everyday Checking ··1234", days: 11, title: "Sample Bank may have gone quiet", text: "Sample Bank · Everyday Checking ··1234: nothing new for 11 business days; it usually shows something every business day. Open the bank's site to check, or reconnect.", path: "/accounts#quiet" };
+  const item = { key: "item:i2:2026-12-19", kind: "item", bank: "Other Sample", account: null, days: 2, title: "Other Sample stopped syncing", text: "Other Sample: hasn't synced since Dec 19, while your other banks have. Open the bank's site to check, or reconnect.", path: "/accounts#quiet" };
+  let r = newQuietAlerts({ quiet: [chk] }, {}, "2026-12-21");
+  assert.deepEqual(r.fresh.map((x) => x.key), [chk.key]);
+  r = newQuietAlerts({ quiet: [chk, item] }, r.told, "2026-12-21");
+  assert.deepEqual(r.fresh.map((x) => x.key), [item.key], "the one already shown isn't repeated");
+  r = newQuietAlerts({ quiet: [{ ...chk, days: 12 }, item] }, r.told, "2026-12-22");
+  assert.equal(r.fresh.length, 0, "the same spell a day longer: nothing new");
+  // it dips under the line (its rhythm moved) and back over: still the same spell, not shown twice
+  r = newQuietAlerts({ quiet: [] }, r.told, "2026-12-23");
+  r = newQuietAlerts({ quiet: [chk] }, r.told, "2026-12-24");
+  assert.equal(r.fresh.length, 0, "a spell that flickers isn't shown again");
+  // something came in, then it went quiet again: a new last day, a new key, shown again
+  const next = { ...chk, key: "acct:a1:2027-01-04" };
+  r = newQuietAlerts({ quiet: [next] }, r.told, "2027-01-20");
+  assert.deepEqual(r.fresh.map((x) => x.key), [next.key]);
+  // what was shown is forgotten after 45 days, so settings.json doesn't grow
+  r = newQuietAlerts({ quiet: [] }, r.told, "2027-03-10");
+  assert.deepEqual(r.told, {});
+  // an older server sends no list: nothing shown, nothing new forgotten
+  assert.deepEqual(newQuietAlerts({}, { [chk.key]: "2026-12-21" }, "2026-12-22"), { fresh: [], told: { [chk.key]: "2026-12-21" } });
+  assert.equal(newQuietAlerts({ quiet: [] }, undefined, "2026-12-21").fresh.length, 0, "a settings file from before");
+  assert.equal(newQuietAlerts({ quiet: [{ title: "no key" }] }, {}, "2026-12-21").fresh.length, 0, "a row with no key is never shown");
+});
+
+test("a quiet bank's notification and tray line say what to do", () => {
+  const a = { key: "acct:a1:d", kind: "account", bank: "Sample Bank", account: "Everyday Checking ··1234", days: 11, title: "Sample Bank may have gone quiet", text: "Sample Bank · Everyday Checking ··1234: nothing new for 11 business days.", path: "/accounts#quiet" };
+  const b = { ...a, key: "acct:a2:d", account: "Rewards Card", bank: "Card Sample" };
+  const i = { key: "item:i3:d", kind: "item", bank: "Third Sample", account: null, days: 2, title: "Third Sample stopped syncing", text: "Third Sample: hasn't synced since Dec 19.", path: "/accounts#quiet" };
+  assert.equal(quietAlertText([]), null);
+  assert.deepEqual(quietAlertText([a]), { title: a.title, body: a.text, path: "/accounts#quiet" });
+  const many = quietAlertText([a, b, i]);
+  assert.equal(many.title, "3 banks went quiet");
+  assert.equal(many.body, "Nothing new from Sample Bank · Everyday Checking ··1234, Card Sample · Rewards Card, Third Sample. Open Accounts to check them.");
+  assert.equal(many.path, "/accounts#quiet");
+  assert.equal(quietLine(a), "Everyday Checking ··1234 at Sample Bank: nothing new for 11 business days");
+  assert.equal(quietLine(i), "Third Sample stopped syncing");
+  assert.ok(quietLine({ ...a, account: "x".repeat(120) }).length <= 90);
 });

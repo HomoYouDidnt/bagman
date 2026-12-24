@@ -127,6 +127,7 @@ export function RuleDialog({ initial, cats, allTags, onClose, onDone }: { initia
     const db = createClient();
     db.auth.getSession().then(({ data }) => {
       const uid = data.session?.user.id;
+      // every account: a rule can be limited to any account
       if (uid) db.from("accounts").select("id, name, custom_name, mask").eq("user_id", uid).order("name").then(({ data }) =>
         setAccounts((data ?? []).map((a) => ({ value: a.id, label: `${a.custom_name || a.name}${a.mask ? ` ··${a.mask}` : ""}` }))));
     });

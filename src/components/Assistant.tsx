@@ -533,7 +533,6 @@ const TOOL_LABEL: Record<string, string> = {
   match_check: "Checking your employer match",
   subscription_alerts: "Looking for price hikes",
   cancel_info: "Finding how to cancel",
-  card_recommendations: "Comparing credit cards",
   money_plan: "Reading your money plan",
   left_this_month: "Working out left this month",
   list_planned: "Checking planned money",
@@ -556,7 +555,7 @@ const Dots = () => (
 
 // Links in a reply: http(s) opens in a new tab, a path inside Bagman ("/recurring") is an in-app link. Anything else
 // (javascript:, mailto:, relative text) stays plain text.
-const APP_PATH = "(?:transactions|recurring|budgets|spending|calendar|debt|plan|optimize|cards|accounts|settings|insights|setup)\\b[^\\s)<>,]*";
+const APP_PATH = "(?:transactions|recurring|budgets|spending|calendar|debt|plan|accounts|settings|setup)\\b[^\\s)<>,]*";
 const INLINE = new RegExp(`(\\*\\*[^*]+\\*\\*)|\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)|(https?:\\/\\/[^\\s<>()\\]]+)|((?<![\\w/.])\\/${APP_PATH})`, "g");
 const linkCls = "underline underline-offset-2 decoration-muted/60 hover:decoration-ink";
 function ReplyLink({ href, children }: { href: string; children: React.ReactNode }) {

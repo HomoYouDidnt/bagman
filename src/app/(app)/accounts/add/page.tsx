@@ -11,6 +11,7 @@ export default async function AddAccountsPage({ searchParams }: { searchParams: 
   const { connect } = await searchParams;
   const country = countryOf(user?.user_metadata?.profile?.country);
   const choices = addChoices(country.code, wantsAkahu(user?.user_metadata?.profile));
+  // every account: the hand-added accounts a statement can go into
   const { data: manual } = await supabase.from("accounts").select("id, name, custom_name, mask").eq("manual", true).eq("user_id", user!.id);
   const accounts = (manual ?? []).map((a) => ({ id: a.id, label: `${a.custom_name || a.name}${a.mask ? ` ··${a.mask}` : ""}` }));
   return (

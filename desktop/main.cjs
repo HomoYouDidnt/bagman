@@ -11,7 +11,7 @@ const { dailyBackup, listBackups, knownTransactions, backupTransactions, cleanLe
 const { restoreBackup, undoCutShortRestore, migrationNames } = require("./lib/restore.cjs");
 const { runCarryOver } = require("./lib/carry-over.cjs");
 const { renameEnvKeys } = require("./lib/legacy-names.cjs");
-const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote } = require("./lib/tick.cjs");
+const { callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, newQuietAlerts, quietAlertText, quietLine, offGap, offNote } = require("./lib/tick.cjs");
 const updater = require("./lib/updater.cjs");
 
 const APP_ID = "com.bagman.desktop";
@@ -42,6 +42,7 @@ let lastLeft = null;
 let lastSyncNote = null;
 let lastLinks = []; // bank connections that need him, for the tray
 let lastSignins = []; // sign-ins that lapsed (the assistant's CLI, Gmail), for the tray
+let lastQuiet = []; // banks that went quiet (src/lib/quiet-bank.ts), for the tray
 let offSince = null; // { gap, lastTick } when Bagman was closed long enough to miss syncs; said after the next sync
 let tickRunning = false;
 let updateReady = null; // { manifest, zip } once a signed update is downloaded and checked
@@ -329,6 +330,13 @@ async function tick({ sync = true, manual = false } = {}) {
     const sa = signinAlertText(newSignins);
     if (sa) notify(sa.title, sa.body, sa.path);
     if (newSignins.length) log(`[tick] sign-in needs you: ${newSignins.map((x) => x.key).join(", ")}`);
+    // Banks that went quiet: shown once per quiet spell, kept in the tray while it lasts.
+    if (Array.isArray(r.quiet)) lastQuiet = r.quiet;
+    const { fresh: newQuiet, told: quietTold } = newQuietAlerts(r, settings.quietAlerts, r.today);
+    settings.quietAlerts = quietTold;
+    const qa = quietAlertText(newQuiet);
+    if (qa) notify(qa.title, qa.body, qa.path);
+    if (newQuiet.length) log(`[tick] went quiet: ${newQuiet.map((x) => `${x.kind} ${x.days}d`).join(", ")}`);
     if (offSince && sync) {
       const on = loginIsOn();
       const n = offNote(offSince.gap, offSince.lastTick, on);
@@ -727,6 +735,7 @@ function buildTray() {
         ? lastLinks.slice(0, 5).map((l) => ({ label: l.text.length > 90 ? `${l.text.slice(0, 89)}…` : l.text, click: () => openPage("/accounts#connections") }))
         : lastSyncNote ? [{ label: lastSyncNote, click: () => openPage("/accounts") }] : []),
       ...lastSignins.slice(0, 2).map((x) => ({ label: x.title, click: () => openPage(x.path) })),
+      ...lastQuiet.slice(0, 2).map((x) => ({ label: quietLine(x), click: () => openPage(x.path || "/accounts#quiet") })),
       { type: "separator" },
       { label: tickRunning ? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: () => tick({ sync: true, manual: true }) },
       { label: "Back up now", enabled: !!services?.pool && !restoring, click: backupNow },

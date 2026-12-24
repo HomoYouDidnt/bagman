@@ -49,6 +49,7 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const withEnds = rows.map((r) => ({ ...r, ended_on: endOf(r) }));
   const streams: Stream[] = withEnds.filter((r) => !isEnded(r, today));
   if (!streams.length) {
+    // every account: only whether a bank is linked yet
     const { count } = await supabase.from("accounts").select("id", { count: "exact", head: true }).eq("user_id", uid).neq("type", "investment");
     if (!count) return <EmptyBank title="See your subscriptions and bills" body="Link a bank and Bagman finds charges that repeat, what they cost a month and when each is due." />;
   }

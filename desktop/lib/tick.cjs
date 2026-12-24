@@ -131,6 +131,33 @@ function signinAlertText(items) {
   return { title: `${items.length} sign-ins need you`, body: `${items.map((x) => x.title).join("; ")}. Open Settings to fix them.`, path: items[0].path };
 }
 
+// Banks that went quiet (src/lib/quiet-bank.ts): told maps a spell's key ("acct:<id>:<last day with something>", or
+// "item:<id>:<day it last synced>") to the day it was shown. Shown once per quiet spell: new activity starts a new key,
+// so the next spell is shown again. A key is kept 45 days even after it drops out, so a spell that dips under the line
+// and back over it isn't shown twice. An older server sends no list: nothing changes.
+const QUIET_KEEP_DAYS = 45;
+function newQuietAlerts(result, told, today) {
+  const keepFrom = new Date(Date.parse(`${today}T00:00:00Z`) - QUIET_KEEP_DAYS * 864e5).toISOString().slice(0, 10);
+  const kept = Object.fromEntries(Object.entries(told ?? {}).filter(([, day]) => typeof day === "string" && day >= keepFrom));
+  if (!Array.isArray(result?.quiet)) return { fresh: [], told: kept };
+  const fresh = result.quiet.filter((x) => x?.key && !kept[x.key]);
+  for (const x of fresh) kept[x.key] = today;
+  return { fresh, told: kept };
+}
+
+function quietAlertText(items) {
+  if (!items.length) return null;
+  if (items.length === 1) return { title: items[0].title, body: items[0].text, path: items[0].path || "/accounts#quiet" };
+  const names = items.slice(0, 3).map((x) => (x.account ? `${x.bank} · ${x.account}` : x.bank)).join(", ") + (items.length > 3 ? ` and ${items.length - 3} more` : "");
+  return { title: `${items.length} banks went quiet`, body: `Nothing new from ${names}. Open Accounts to check them.`, path: "/accounts#quiet" };
+}
+
+// The tray's line for one: short enough for a menu.
+function quietLine(x) {
+  const s = x.account ? `${x.account} at ${x.bank}: nothing new for ${x.days} business days` : `${x.bank} stopped syncing`;
+  return s.length > 90 ? `${s.slice(0, 89)}…` : s;
+}
+
 // Bagman wasn't running long enough to miss syncs (a restart with start-at-sign-in off, Dec 16): a day and a half, or
 // three sync gaps, whichever is longer. Returns the gap in ms, or null.
 function offGap(lastTick, now, syncHours) {
@@ -151,4 +178,4 @@ function offNote(gap, lastTick, loginOn) {
   };
 }
 
-module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, offGap, offNote };
+module.exports = { money, callTick, newReminders, reminderText, leftLine, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, newQuietAlerts, quietAlertText, quietLine, offGap, offNote };

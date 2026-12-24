@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { foldPlans, linkPlans, parseAffirm, type AffirmEvent, type LoanAccount, type Plan } from "@/lib/affirm";
 import { AFFIRM_QUERY, accessToken, GmailError, listIds, readEach, revoke, seal, unseal, type Box } from "@/lib/gmail";
+import { allRows } from "@/lib/all-rows";
 import { createAdminClient } from "@/utils/supabase/admin";
 
 // The Gmail reader's database side. It runs as the server (the sign-in table has no policies), so every query here
@@ -62,8 +63,8 @@ export async function syncAffirm(userId: string, today: string, f: typeof fetch 
   const stamp = (patch: Record<string, unknown>) => admin.from("gmail_link").update({ ...patch, last_sync_at: new Date().toISOString() }).eq("user_id", userId);
   try {
     const token = await accessToken(f, link.box);
-    const { data: seen } = await admin.from("affirm_events").select("message_id").eq("user_id", userId);
-    const known = new Set((seen ?? []).map((r) => r.message_id as string));
+    const seen = await allRows<{ message_id: string }>((a, b) => admin.from("affirm_events").select("message_id").eq("user_id", userId).order("message_id").range(a, b));
+    const known = new Set(seen.map((r) => r.message_id));
     // The whole 3 years until one read has finished; after that, the last 30 days. Mail already saved is skipped, so a
     // read that stopped halfway carries on where it left off.
     const ids = (await listIds(f, token, `${AFFIRM_QUERY} newer_than:${link.row.last_result ? "30d" : "3y"}`)).filter((id) => !known.has(id));
@@ -96,9 +97,9 @@ export async function syncAffirm(userId: string, today: string, f: typeof fetch 
 
 /** Plans from every saved email; each open plan on a hand-added loan, which then shows what the emails say is owed. */
 export async function applyPlans(admin: SupabaseClient, userId: string, today: string) {
-  const { data: rows, error } = await admin.from("affirm_events").select("message_id, kind, loan_id, merchant, amount, event_date, data").eq("user_id", userId).neq("kind", "other");
-  if (error) throw error;
-  const plans = foldPlans((rows ?? []).map((r) => ({ ...r, amount: r.amount == null ? null : Number(r.amount) })) as AffirmEvent[], today);
+  const rows = await allRows<AffirmEvent & { amount: number | null }>((a, b) =>
+    admin.from("affirm_events").select("message_id, kind, loan_id, merchant, amount, event_date, data").eq("user_id", userId).neq("kind", "other").order("message_id").range(a, b));
+  const plans = foldPlans(rows.map((r) => ({ ...r, amount: r.amount == null ? null : Number(r.amount) })) as AffirmEvent[], today);
   const { data: loans } = await admin.from("accounts").select("id, name, debt_payment, pay_amount, pay_match, affirm_loan_id, pay_by_hand").eq("user_id", userId).eq("manual", true).eq("type", "loan");
   const steps = linkPlans(plans, ((loans ?? []) as LoanAccount[]).map((l) => ({ ...l, debt_payment: l.debt_payment == null ? null : Number(l.debt_payment), pay_amount: l.pay_amount == null ? null : Number(l.pay_amount) })));
   const accountOf = new Map<string, string>();

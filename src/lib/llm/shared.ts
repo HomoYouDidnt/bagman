@@ -3,10 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { profileFields } from "@/lib/advice";
 import { countryOf } from "@/lib/countries";
-import { bandLabel, creditOf, monthText } from "@/lib/credit";
+import { bandLabel, monthText } from "@/lib/credit";
 import { allRows, displayName, expandSplits, isIncome, isSpend, isSpendRow, netSpend, netSpendBy, TXN_SELECT, type Txn } from "@/lib/data";
 import { cashTools } from "@/lib/llm/tools/cash";
-import { cardTools } from "@/lib/llm/tools/cards";
 import { investmentTools } from "@/lib/llm/tools/investments";
 import { planTools } from "@/lib/llm/tools/plan";
 import { plannedTools } from "@/lib/llm/tools/planned";
@@ -76,7 +75,7 @@ When the answer splits money across categories or merchants, show the split as a
 \`\`\`breakdown
 {"title": "Spent in November", "total": 1700, "rows": [{"label": "Bills & utilities", "amount": 1500}, {"label": "Groceries", "amount": 120}]}
 \`\`\`
-When the user can act on the answer inside Bagman, end with an actions block instead of telling them where to go. 1 to 3 actions, each a label of 2 to 4 words that starts with a verb and names no merchant ("See the charges"), and a Bagman path: /recurring, /budgets, /spending, /calendar, /plan, /optimize, /cards, /accounts, or a search such as /transactions?q=Netflix:
+When the user can act on the answer inside Bagman, end with an actions block instead of telling them where to go. 1 to 3 actions, each a label of 2 to 4 words that starts with a verb and names no merchant ("See the charges"), and a Bagman path: /recurring, /budgets, /spending, /calendar, /plan, /accounts, or a search such as /transactions?q=Netflix:
 \`\`\`actions
 [{"label": "See the rent charges", "href": "/transactions?q=Maple"}, {"label": "Review subscriptions", "href": "/recurring"}]
 \`\`\`
@@ -194,10 +193,10 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
     }),
     tool({
       name: "list_accounts",
-      description: "Linked accounts with type, current balance, available balance and credit limit.",
+      description: "Linked accounts with type, current balance, available balance and credit limit. Accounts the user switched off (not theirs to count) are left out.",
       schema: z.object({}),
       run: async () => {
-        const { data } = await supabase.from("accounts").select("name, custom_name, mask, type, subtype, current_balance:balance, available_balance, credit_limit, included").eq("user_id", userId);
+        const { data } = await supabase.from("accounts").select("name, custom_name, mask, type, subtype, current_balance:balance, available_balance, credit_limit").eq("user_id", userId).eq("included", true);
         return JSON.stringify((data ?? []).map(({ custom_name, ...a }) => ({ ...a, name: custom_name ?? a.name })));
       },
     }),
@@ -206,7 +205,7 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
       description: "Investment holdings in brokerage, IRA, 401(k) and HSA accounts: account, security name, ticker, quantity, price, market value and cost basis.",
       schema: z.object({}),
       run: async () => {
-        const { data } = await supabase.from("holdings").select("name, ticker, type, quantity, price, value, cost_basis, account:accounts(name, subtype)").eq("user_id", userId).order("value", { ascending: false });
+        const { data } = await supabase.from("holdings").select("name, ticker, type, quantity, price, value, cost_basis, account:accounts(name, subtype)").eq("user_id", userId).eq("tracked", true).order("value", { ascending: false });
         return JSON.stringify(data ?? []);
       },
     }),
@@ -218,7 +217,6 @@ export function fullTools(supabase: SupabaseClient, profile: Record<string, unkn
     }),
     ...investmentTools(supabase, profile, userId),
     ...cashTools(supabase, profile),
-    ...cardTools(supabase, userId, creditOf(profile)?.band),
     ...subscriptionTools(supabase, profile, userId),
     ...planTools(supabase, userId),
     ...plannedTools(supabase, userId),

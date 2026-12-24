@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { allRows } from "@/lib/all-rows";
 import { addDays, billsCalendar, calLoan, seenFrom, shiftMonth, stillOwed, type CalChange, type PlanRow, type CalLoan, type CalMonth, type CalPlanned, type CalSeen, type CalStream } from "@/lib/bills-calendar";
 
 // Loads one month of the bills calendar for a user: the recurring charges Bagman found, hand-added loans
@@ -18,17 +19,18 @@ const one = <T,>(x: T | T[] | null) => (Array.isArray(x) ? x[0] ?? null : x);
 
 export async function loadCalendar(supabase: SupabaseClient, uid: string, month: string, today: string): Promise<CalMonth> {
   const thisMonth = month === today.slice(0, 7);
-  const [{ data: rec, error }, { data: acc }, { data: plan, error: pe }, { data: moved }, { data: chg, error: ce }, { data: aff }] = await Promise.all([
+  const [{ data: rec, error }, { data: acc }, { data: plan, error: pe }, moved, { data: chg, error: ce }, { data: aff }] = await Promise.all([
     supabase.from("recurring").select(REC).eq("user_id", uid).eq("home_tracked", true),
     supabase.from("accounts").select("id, name, custom_name, subtype, manual, balance:home_balance, debt_payment, pay_amount, pay_day, pay_match, pay_next, pay_by_hand, cal_review").eq("user_id", uid).eq("type", "loan").eq("included", true),
     supabase.from("planned").select("id, name, amount, income, day, active").eq("user_id", uid),
     // This month's money in and out so far (pending too), on every account but loans, from a few days before the 1st
     // (seenFrom): a hand-added item that arrived early, or a bill due in the last week that has already come out (on a
     // card or from checking).
+    // Every row, page by page: a busy month can pass the 1,000 PostgREST sends at once.
     thisMonth
-      ? supabase.from("transactions").select("date, amount, account:accounts!inner(type)").eq("user_id", uid).eq("tracked", true).neq("account.type", "loan")
-          .eq("ignored", false).gte("date", seenFrom(month)).lte("date", today)
-      : Promise.resolve({ data: [] }),
+      ? allRows<unknown>((a, b) => supabase.from("transactions").select("date, amount, account:accounts!inner(type)").eq("user_id", uid).eq("tracked", true).neq("account.type", "loan")
+          .eq("ignored", false).gte("date", seenFrom(month)).lte("date", today).order("id").range(a, b))
+      : Promise.resolve([]),
     supabase.from("cal_changes").select("id, item, op, on_date, to_date, name, amount, income").eq("user_id", uid),
     // Affirm's own schedule for each plan (pay in 4 is every two weeks; the last payment is often a few cents off), and
     // which plans have had a payment yet: one that hasn't can't have paid this month already.
@@ -60,7 +62,7 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
   const loans: CalLoan[] = allLoans.filter((l) => l.manual).map((l) => calLoan({ ...l, owed: Math.abs(Number(l.balance ?? 0)), review: l.cal_review,
     payment: l.pay_amount != null ? Number(l.pay_amount) : l.debt_payment != null ? Number(l.debt_payment) : null }, plans.filter((p) => p.account_id === l.id)));
   const planned: CalPlanned[] = ((plan ?? []) as CalPlanned[]).map((p) => ({ ...p, amount: Number(p.amount), day: Number(p.day) }));
-  const seen: CalSeen[] = ((moved ?? []) as { date: string; amount: number; account: { type: string } | { type: string }[] | null }[])
+  const seen: CalSeen[] = (moved as { date: string; amount: number; account: { type: string } | { type: string }[] | null }[])
     .map((t) => ({ date: t.date, amount: Number(t.amount), type: one(t.account)?.type ?? null }));
   const changes: CalChange[] = ((chg ?? []) as CalChange[]).map((c) => ({ ...c, amount: c.amount == null ? null : Number(c.amount) }));
   return billsCalendar(streams, loans, month, today, planned, seen, changes);

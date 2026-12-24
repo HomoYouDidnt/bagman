@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readerOn } from "@/lib/affirm-sync";
+import { allRows } from "@/lib/all-rows";
 import { dropUnused } from "@/lib/receipt-store";
 import { matchReceipts, setFinder, syncReceipts, type FileRef } from "@/lib/receipt-sync";
 import { sameOrigin } from "@/lib/setup";
@@ -76,8 +77,9 @@ export async function POST(request: Request) {
     const { data, error } = await supabase.from("receipts").delete().eq("id", b.id!).select("id");
     if (error || !data?.length) return NextResponse.json({ error: "Couldn't delete that." }, { status: 400 });
     // Its files go too, unless another receipt has the same file.
-    const { data: rest } = await createAdminClient().from("receipts").select("files").eq("user_id", user.id);
-    const inUse = new Set((rest ?? []).flatMap((x) => ((x.files ?? []) as FileRef[]).map((f) => f.file)));
+    // Every other receipt, page by page: past 1,000 a file still in use would read as unused and be deleted.
+    const rest = await allRows<{ files: unknown }>((a, b) => createAdminClient().from("receipts").select("files").eq("user_id", user.id).order("id").range(a, b));
+    const inUse = new Set(rest.flatMap((x) => ((x.files ?? []) as FileRef[]).map((f) => f.file)));
     dropUnused(((r.files ?? []) as FileRef[]).map((f) => f.file), inUse);
     return NextResponse.json({ ok: true });
   }

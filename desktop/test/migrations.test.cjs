@@ -361,3 +361,107 @@ test("0051: funds are the user's own; another user sees none; a fund can't count
     c.release();
   }
 });
+
+test("0052: a switched-off account's money is nobody's: no loan payment from it matches or counts, no fund can pick it, its holdings aren't tracked", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000521";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'off@bagman.test')", [u]);
+  const acct = async (name, type, manual, included) => (await q("insert into public.accounts (user_id, name, type, manual, plaid_account_id, current_balance, included) values ($1, $2, $3, $4, $5, 500, $6) returning id",
+    [u, name, type, manual, `mig-0052-${name}`, included])).rows[0].id;
+  const off = await acct("off", "depository", false, false), own = await acct("own", "depository", false, true), invest = await acct("inv", "investment", false, false);
+  const loan = (await q(`insert into public.accounts (user_id, name, type, manual, current_balance, owed_as_of, pay_match, pay_amount, included)
+    values ($1, 'Sample loan', 'loan', true, 600, current_date - 100, 'samplelend', 75, true) returning id`, [u])).rows[0].id;
+  const txn = async (a, days, name) => (await q("insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, current_date - $4::int, 75, $5) returning id", [u, a, `mig-0052-${name}`, days, name])).rows[0].id;
+  const ownA = await txn(own, 70, "SAMPLELEND A"), oldOff = await txn(off, 45, "SAMPLELEND B"), ownC = await txn(own, 38, "SAMPLELEND C"), newOff = await txn(off, 5, "SAMPLELEND D");
+  // What 0.5.0 could have left: the switched-off account's payment already tied to the loan.
+  await q("insert into public.loan_payments (transaction_id, account_id, user_id) values ($1, $2, $3)", [oldOff, loan, u]);
+  await q("select public.match_loan_payments_for($1)", [u]);
+  const links = (await q("select transaction_id, account_id from public.loan_payments where user_id = $1 order by transaction_id", [u])).rows;
+  assert.deepEqual(Object.fromEntries(links.map((r) => [r.transaction_id, r.account_id])), { [ownA]: loan, [oldOff]: loan, [ownC]: loan },
+    "his own two match (the old link no longer blocks the one 7 days after it); the new switched-off one doesn't; the old link is left as it was");
+  const owed = async () => Number((await q("select public.balance(a) b from public.accounts a where id = $1", [loan])).rows[0].b);
+  assert.equal(await owed(), 450, "only his own payments count: the old link from a switched-off account doesn't");
+  assert.equal((await q("select public.loan_paid(a) p from public.accounts a where id = $1", [loan])).rows[0].p, "150");
+
+  const c = await db.pool.connect();
+  const me = async (sql, args) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+      const r = (await c.query(sql, args)).rows;
+      await c.query("commit");
+      return r;
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    }
+  };
+  try {
+    await assert.rejects(me("select public.link_loan_payment($1, $2)", [newOff, loan]), /switched off/, "a switched-off payment can't be linked by hand");
+    await me("select public.link_loan_payment($1, null)", [oldOff]); // the way he takes an old one off
+    assert.equal((await q("select account_id from public.loan_payments where transaction_id = $1", [oldOff])).rows[0].account_id, null);
+    await me("select public.link_loan_payment($1, $2)", [newOff, null]); // marking one "not a loan payment" is always fine
+    // Funds: a new fund, or a changed one, can't count a switched-off account; one already pointing at it is left alone.
+    await assert.rejects(me("insert into public.funds (name, target, account_id) values ('Roof', 500, $1)", [off]), /switched off/);
+    const [f] = await me("insert into public.funds (name, target, account_id) values ('Car', 500, $1) returning id", [own]);
+    await q("update public.accounts set included = false where id = $1", [own]);
+    await me("update public.funds set name = 'Car repair' where id = $1", [f.id]);
+    await assert.rejects(me("update public.funds set account_id = $1 where id = $2", [off, f.id]), /switched off/);
+    await q("update public.accounts set included = true where id = $1", [own]);
+    // Holdings: tracked like transactions.
+    await q("insert into public.holdings (user_id, account_id, security_id, value) values ($1, $2, 'mig-0052', 100), ($1, $3, 'mig-0052b', 50)", [u, invest, own]);
+    assert.deepEqual((await me("select h.security_id, public.tracked(h) t from public.holdings h order by 1")).map((r) => [r.security_id, r.t]), [["mig-0052", false], ["mig-0052b", true]]);
+    // Counter-example: switched on, the old link (put back) counts and the new payment matches.
+    await q("update public.accounts set included = true where id = $1", [off]);
+    await q("update public.loan_payments set account_id = $1 where transaction_id = $2", [loan, oldOff]);
+    assert.equal(await owed(), 375);
+  } finally {
+    c.release();
+  }
+});
+
+test("0054: with partner sharing gone, another user sees none of the first user's rows in any table, an accepted invite or not", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000541", other = "eeeeeeee-0000-0000-0000-000000000542";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'owner54@bagman.test'), ($2, 'partner54@bagman.test')", [u, other]);
+  const acct = (await q("insert into public.accounts (user_id, name, type, manual, current_balance, shared) values ($1, 'Checking', 'depository', true, 900, true) returning id", [u])).rows[0].id;
+  const txn = (await q("insert into public.transactions (user_id, account_id, date, amount, name, manual) values ($1, $2, '2026-11-02', 30, 'GROCER', true) returning id", [u, acct])).rows[0].id;
+  await q("insert into public.transaction_splits (user_id, transaction_id, amount, note) values ($1, $2, 10, 'part')", [u, txn]);
+  await q("insert into public.recurring (user_id, plaid_stream_id, account_id, merchant_name, frequency, average_amount, cal_review, active) values ($1, 'mig-0054', $2, 'Rent', 'MONTHLY', 900, 'yes', true)", [u, acct]);
+  await q("insert into public.holdings (user_id, account_id, security_id, name, value) values ($1, $2, 'mig-0054-sec', 'Fund', 100)", [u, acct]);
+  await q("insert into public.budgets (user_id, category_id, amount) select $1, id, 50 from public.categories where user_id is null limit 1", [u]);
+  // The share 0009 would have honoured: accepted, unexpired, for this account. It stays in the table, unused.
+  await q("insert into public.shares (owner_id, owner_email, partner_email, partner_id, accepted_at) values ($1, 'owner54@bagman.test', 'partner54@bagman.test', $2, now())", [u, other]);
+  const { rows: tabs } = await q(`select format('%I.%I', c.table_schema, c.table_name) t from information_schema.columns c
+    join information_schema.tables t using (table_schema, table_name) where c.table_schema = 'public' and c.column_name = 'user_id' and t.table_type = 'BASE TABLE' order by 1`);
+  const c = await db.pool.connect();
+  const as = async (who, sql, args) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who, role: "authenticated" })]);
+      return (await c.query(sql, args)).rows;
+    } catch (e) {
+      if (e.code === "42501") return "refused";
+      throw e;
+    } finally {
+      await c.query("rollback");
+    }
+  };
+  try {
+    let mine = 0;
+    for (const { t } of tabs) {
+      const theirs = await as(other, `select count(*)::int n from ${t} where user_id = $1`, [u]);
+      assert.ok(theirs === "refused" || theirs[0].n === 0, `${t}: the other user sees ${JSON.stringify(theirs)} of the first user's rows`);
+      const own = await as(u, `select count(*)::int n from ${t} where user_id = $1`, [u]);
+      if (own !== "refused") mine += own[0].n;
+    }
+    assert.ok(mine >= 6, "the first user still sees their own rows");
+    assert.equal(await as(other, "select count(*) from public.shares"), "refused");
+    assert.equal((await q("select count(*)::int n from public.shares where owner_id = $1", [u])).rows[0].n, 1, "the invite's row is kept");
+    assert.equal((await q("select count(*)::int n from pg_proc where proname in ('shared_account_ids', 'accept_share', 'owner_label') and pronamespace = 'public'::regnamespace")).rows[0].n, 0);
+  } finally {
+    c.release();
+  }
+});

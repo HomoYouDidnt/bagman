@@ -19,6 +19,7 @@ export async function LinkedNow({ userId, profile }: { userId: string; profile?:
   const db = createAdminClient();
   const [{ data: items }, { data: accts }] = await Promise.all([
     db.from("plaid_items").select("id, institution_id, institution_name, institution_logo, institution_color, provider, status, last_synced_at, created_at, access_token").eq("user_id", userId).order("created_at"),
+    // every account: what was just linked, before you switch any off
     db.from("accounts").select("id, item_id, name, custom_name, mask, type, subtype, current_balance, manual").eq("user_id", userId).order("name"),
   ]);
   const money = fmtWith(fmtFor(profile)).money0;

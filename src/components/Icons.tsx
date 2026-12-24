@@ -55,12 +55,3 @@ export function CategoryIcon({ icon, color, size = 32 }: { icon?: string | null;
     </span>
   );
 }
-
-export function CategoryLabel({ icon, color, label }: { icon?: string | null; color?: string | null; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-2.5 text-sm">
-      <CategoryIcon icon={icon} color={color} size={28} />
-      {label}
-    </span>
-  );
-}

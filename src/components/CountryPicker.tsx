@@ -81,7 +81,7 @@ export function CountryBanner({ profile }: { profile: Profile }) {
   return (
     <div className="card px-5 py-3 flex items-center gap-3 text-sm">
       <span className="flex-1">
-        Using Bagman outside the US? <Link href="/optimize#profile" className="font-medium underline underline-offset-4">Set your country</Link>
+        Using Bagman outside the US? <Link href="/plan#profile" className="font-medium underline underline-offset-4">Set your country</Link>
       </span>
       <button
         onClick={async () => {

@@ -23,6 +23,8 @@ const out = JSON.stringify([
   scrubJson({ bills: [{ merchant_name: "Netflix", amount: 15.49, date: "2026-10-14", cancel_url: "https://www.netflix.com/cancelplan" }], account: { name: "Chase Total Checking", mask: "4321" }, cancel_instructions: "Cancel Netflix. I pay $15.49 a month." }, names),
   checkinSummary({ unusual: [{ date: "2026-10-14", merchant: "Whole Foods", amount: 87.13, usual: 40 }], newSubs: [], priceUps: [{ merchant: "Comcast", usual: 79.99, last: 87.13 }], upcoming: [{ merchant: "Netflix", date: "2026-10-31", amount: 15.49 }], upcomingTotal: 15.49, cash: 1234.56 }, names),
 ]);
+// A switched-off account isn't the user's: left out of the model's list, not just marked.
+assert.deepEqual(accountsSummary([{ name: "Sample Other Checking", type: "depository", subtype: "checking", current_balance: 900, available_balance: null, credit_limit: null, included: false }], newNames()), []);
 for (const s of [...SECRET_NAMES, ...SECRET_BITS]) assert.ok(!out.toLowerCase().includes(s.toLowerCase()), `summary leaked ${s}`);
 assert.ok(!/\b\d{4}-\d{2}-\d{2}\b/.test(out), "no day-level dates");
 assert.ok(!/netflix\.com/.test(out), "no cancel links");

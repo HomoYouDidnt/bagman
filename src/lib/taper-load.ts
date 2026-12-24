@@ -15,16 +15,18 @@ export async function loadTaperInputs(supabase: SupabaseClient, uid: string, sin
     supabase.from("rules").select(`${RULE_COLS}, essential`).eq("user_id", uid).order("created_at", { ascending: false }),
     supabase.from("recurring").select("merchant_name, amount:home_average, frequency:home_frequency, category:home_category(id), active:home_active, is_income").eq("user_id", uid).eq("home_tracked", true),
     supabase.from("affirm_plans").select("loan_id, merchant, amount").eq("user_id", uid),
-    supabase.from("affirm_events").select("loan_id, event_date").eq("user_id", uid).eq("kind", "plan").not("event_date", "is", null),
+    allRows<{ loan_id: string | null; event_date: string }>((a, b) => supabase.from("affirm_events").select("loan_id, event_date").eq("user_id", uid).eq("kind", "plan").not("event_date", "is", null).order("message_id").range(a, b)),
+    // every account: only ids, so loan payments are left out of spending (a switched-off account's rows aren't read)
     allRows<{ transaction_id: string }>((a, b) => supabase.from("loan_payments").select("transaction_id").eq("user_id", uid).order("transaction_id").range(a, b)),
-    // every account: only the date your history starts
-    supabase.from("transactions").select("date").eq("user_id", uid).order("date").limit(1),
+    // The date your history starts, on accounts you count: a switched-off account's older rows would stretch the
+    // baseline back to months you have nothing in.
+    supabase.from("transactions").select("date").eq("user_id", uid).eq("tracked", true).order("date").limit(1),
   ]);
-  for (const r of [cats, rules, streams, plans, events, first]) if (r.error) throw new Error(r.error.message);
+  for (const r of [cats, rules, streams, plans, first]) if (r.error) throw new Error(r.error.message);
   const loanPaid = new Set(paid.map((p) => p.transaction_id));
   // A plan's buy date: the earliest "plan" mail for that loan (affirm-sync.ts files one per purchase).
   const bought = new Map<string, string>();
-  for (const e of (events.data ?? []) as { loan_id: string | null; event_date: string }[])
+  for (const e of events)
     if (e.loan_id && (!bought.has(e.loan_id) || e.event_date < bought.get(e.loan_id)!)) bought.set(e.loan_id, e.event_date.slice(0, 10));
   const affirm: TAffirm[] = ((plans.data ?? []) as { loan_id: string; merchant: string | null; amount: number | null }[])
     .map((p) => ({ ...p, amount: p.amount == null ? null : Number(p.amount), bought: bought.get(p.loan_id) ?? null }));

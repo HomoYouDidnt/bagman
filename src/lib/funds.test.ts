@@ -68,4 +68,17 @@ assert.equal(movedThisMonth([], "2026-12"), 0);
 // 8. Order ties fall back to oldest first.
 assert.deepEqual(inOrder([f({ name: "New", created_at: "2026-12-20" }), f({ name: "Old", created_at: "2026-11-01" })]).map((x) => x.name), ["Old", "New"]);
 
+// 9. A switched-off account (someone else's, linked in the same Bagman) is never yours: $0 from it, and the view says
+//    why. Switched back on, the same balance counts.
+{
+  const funds = [f({ name: "Roof", account_id: "mom", saved: 100 }), f({ name: "Car", account_id: "mine" })];
+  const bal = new Map([["mom", 800], ["mine", 300]]);
+  const views = fundProgress(funds, bal, new Set(["mom"]));
+  const roof = views.find((v) => v.name === "Roof")!, car = views.find((v) => v.name === "Car")!;
+  assert.deepEqual([roof.fromAccount, roof.total, roof.accountOff], [0, 100, true]);
+  assert.deepEqual([car.fromAccount, car.accountOff], [300, false]);
+  assert.equal(fundProgress(funds, bal).find((v) => v.name === "Roof")!.fromAccount, 800);
+  assert.equal(fundProgress([f({ saved: 5 })], new Map(), new Set(["mom"]))[0].accountOff, false, "no account, nothing to switch off");
+}
+
 console.log("funds ok");

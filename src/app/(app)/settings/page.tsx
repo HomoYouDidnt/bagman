@@ -1,6 +1,5 @@
 import { cookies } from "next/headers";
 import { getUser } from "@/lib/data";
-import { isSimple, SIMPLE_COOKIE } from "@/lib/simple-mode";
 import { desktopOn } from "@/lib/desktop";
 import { modeOf } from "@/lib/privacy";
 import { currentEnv, fromLocalhost, setupAccess, supabaseReady } from "@/lib/setup";
@@ -28,7 +27,6 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       aiMode={modeOf(user?.user_metadata)}
       mode={mode}
       initialGroup={group}
-      simple={isSimple((await cookies()).get(SIMPLE_COOKIE)?.value)}
       hidden={(await cookies()).get("hide_amounts")?.value === "1"}
       testItems={(testItems ?? []).map((i) => ({ id: i.id as string, name: (i.institution_name as string | null) ?? "Test bank" }))}
     />

@@ -40,8 +40,7 @@ const monthStart = (today: string, n: number) => { const d = new Date(Date.UTC(N
 
 const ratesOf = (c: Pick<Card, "earn">) => Object.fromEntries(CATS.map((k) => [k, (c.earn[k] ?? c.earn.other).rate])) as Record<Cat, number>;
 const offer = (f: Fit): CardOffer => ({
-  id: f.card.id, name: f.card.name, issuer: f.card.issuer, url: f.card.referral ?? f.card.url, referral: !!f.card.referral, fee: f.card.fee ?? 0,
-  ongoing: r2(f.ongoing), yearOne: r2(f.yearOne), bonus: f.bonus == null ? null : r2(f.bonus), bonusReachable: f.bonusReachable, rates: ratesOf(f.card), fitsCredit: f.fitsCredit ?? null,
+  id: f.card.id, name: f.card.name, issuer: f.card.issuer, url: f.card.url, fee: f.card.fee ?? 0, ongoing: r2(f.ongoing), rates: ratesOf(f.card), fitsCredit: f.fitsCredit ?? null,
 });
 
 // Everything the money plan looks at, from the same helpers the other pages use. Own rows only:
@@ -62,12 +61,12 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     contributionRoom(supabase, profile, { tax: country.tax, today, locale: country.locale, mine: profile.contributed as Record<string, number> | undefined }).catch(() => []),
     country.cards ? cardMatches(supabase, userId, creditOf(profile)?.band) : Promise.resolve(null),
     moneyByMonth(supabase, monthStart(today, -3)),
-    supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", userId),
+    supabase.from("accounts").select("type, subtype, current_balance:home_balance, included").eq("user_id", userId).eq("included", true),
     usTax
       ? Promise.all([
           allRows<Txn>((a, b) => supabase.from("transactions").select(TXN_SELECT).eq("user_id", userId).eq("tracked", true).gte("date", addDays(today, -365))
             .or(`plaid_category.in.(${TAX_CATS.join(",")}),name.ilike.*irs*,name.ilike.*internal revenue*,name.ilike.*tax*`).order("id").range(a, b)),
-          supabase.from("holdings").select("name, ticker, value, cost_basis, account:accounts!inner(type, subtype, owner_label)").eq("user_id", userId),
+          supabase.from("holdings").select("name, ticker, value, cost_basis, account:accounts!inner(type, subtype)").eq("user_id", userId).eq("tracked", true),
         ])
       : Promise.resolve([[] as Txn[], { data: [] as unknown[] }] as const),
   ]);
@@ -97,12 +96,11 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     const currentRates = Object.fromEntries(CATS.map((k) => [k, cards.owned.length ? Math.max(...cards.owned.map((c) => ratesOf(c)[k])) : cards.creditAccounts ? 1 : 0])) as Record<Cat, number>;
     // Only cards that fit the user's credit range.
     const best = bestFit(cards.fits);
-    const bonus = cards.fits.filter((f) => f.fitsCredit !== false && f.bonusReachable && (f.bonus ?? 0) > 0 && f.card.id !== best?.card.id && f.card.credit !== "building").sort((a, b) => b.bonus! - a.bonus!)[0];
     planCards = {
       owned: cards.owned.map((c) => `${c.issuer} ${c.name}`),
       // Cards we can't name: assume 1% back. No credit card at all: debit earns nothing.
       currentEarn: r2(cards.ownedEarn ?? (cards.creditAccounts ? cards.total * 0.01 : 0)),
-      currentRates, best: best ? offer(best) : null, bonusPick: bonus ? offer(bonus) : null,
+      currentRates, best: best ? offer(best) : null,
     };
   }
 
@@ -127,7 +125,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
 
   const allowed = new Set<string>();
   for (const b of bills) if (b.cancelUrl) allowed.add(b.cancelUrl);
-  for (const c of [planCards?.best, planCards?.bonusPick]) if (c) allowed.add(c.url);
+  if (planCards?.best) allowed.add(planCards.best.url);
 
   let tax: Facts["tax"] = null;
   if (usTax) {
@@ -139,8 +137,8 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     const loanPaid = loanOut.some((t) => t.amount > 0) ? loanOut.filter((t) => t.amount > 0) : loanOut;
     const side = txns.filter((t) => isIncome(t) && t.amount < 0 && (t.plaid_category === "INCOME_OTHER_INCOME" || SIDE.test(displayName(t))));
     const rate = marginalRate(profile);
-    const losses = ((held ?? []) as unknown as { name: string | null; ticker: string | null; value: number | null; cost_basis: number | null; account: { subtype: string | null; owner_label: string | null } }[])
-      .filter((h) => !h.account.owner_label && TAXABLE.has(h.account.subtype ?? "") && h.cost_basis != null && h.value != null && Number(h.cost_basis) > Number(h.value))
+    const losses = ((held ?? []) as unknown as { name: string | null; ticker: string | null; value: number | null; cost_basis: number | null; account: { subtype: string | null } }[])
+      .filter((h) => TAXABLE.has(h.account.subtype ?? "") && h.cost_basis != null && h.value != null && Number(h.cost_basis) > Number(h.value))
       .map((h) => ({ name: h.ticker || h.name || "a holding", loss: r2(Number(h.cost_basis) - Number(h.value)) }))
       .sort((a, b) => b.loss - a.loss);
     tax = {
@@ -202,6 +200,7 @@ export async function planFacts(supabase: SupabaseClient, userId: string, profil
     monthlySpend: r2(cash.monthlySpend), bills, priceHikes, duplicates,
     idle: cash.idle && cash.idle.excess > 0 ? { cash: r2(cash.idle.cash), excess: r2(cash.idle.excess), gain: r2(cash.idle.hysa - cash.idle.bank) } : null,
     match: m.status === "ok" && g ? { cap: m.cap, pct: g.pct, guessed: m.pct == null, gapLow: r2(g.gap[0]), gapHigh: r2(g.gap[1]) } : null,
+    matchAsk: country.code === "US" && (m.status === "no-profile" || m.status === "not-sure" || m.status === "no-pay") ? m.status : null,
     room: room.filter((x) => x.left != null && x.left > 0).map((x) => ({ label: x.label, kind: x.kind, left: r2(x.left!), deadline: x.deadline, due: x.due })),
     cards: planCards,
     rent: rentBill ? { name: rentBill.merchant_name, yearly: r2(yearlyOf(rentBill)) } : null,
@@ -283,11 +282,7 @@ export async function loadPlan(supabase: SupabaseClient, userId: string) {
   };
 }
 
-// The signed-in user's plan and plan facts, loaded once per request however many dashboard cards ask.
-export const myPlan = cache(async () => {
-  const { supabase, user } = await getUser();
-  return loadPlan(supabase, user!.id);
-});
+// The signed-in user's plan facts, loaded once per request however many dashboard cards ask.
 export const myPlanFacts = cache(async () => {
   const { supabase, user } = await getUser();
   return planFacts(supabase, user!.id, user!.user_metadata?.profile ?? {}, ymd(await userToday()), myCashInsights());

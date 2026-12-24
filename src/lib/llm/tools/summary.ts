@@ -19,7 +19,7 @@ const monthEnd = (d: string) => new Date(Date.UTC(Number(d.slice(0, 4)), Number(
 // Tools whose results are already totals: run the full tool, then scrub (round, months, placeholders, no links or notes).
 const SCRUBBED: Record<string, Kind> = {
   contribution_room: "Merchant", fund_fees: "Holding", safe_to_spend: "Subscription", idle_cash: "Merchant", match_check: "Merchant",
-  card_recommendations: "Merchant", subscription_alerts: "Subscription", cancel_info: "Subscription", money_plan: "Merchant",
+  subscription_alerts: "Subscription", cancel_info: "Subscription", money_plan: "Merchant",
 };
 
 // The same tool names as the full set, returning summaries. What Claude Code, Codex and Gemini get, always.
@@ -82,7 +82,8 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       description: `Linked accounts as placeholders ("⟨A1⟩") with type, rounded balance, available balance and credit limit. No account names or numbers. ${SEES}`,
       schema: z.object({}),
       run: async () => {
-        const { data } = await supabase.from("accounts").select("name, custom_name, type, subtype, current_balance:balance, available_balance, credit_limit, included").eq("user_id", userId);
+        // Only accounts the user counts: a switched-off one (someone else's, linked in the same Bagman) isn't theirs.
+        const { data } = await supabase.from("accounts").select("name, custom_name, type, subtype, current_balance:balance, available_balance, credit_limit, included").eq("user_id", userId).eq("included", true);
         return JSON.stringify(accountsSummary((data ?? []).map((a) => ({ ...a, name: a.custom_name || a.name })), await names()));
       },
     }),
@@ -91,7 +92,7 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
       description: `Investments grouped by account type and holding type: how many, rounded value and gain or loss. ${SEES}`,
       schema: z.object({}),
       run: async () => {
-        const { data } = await supabase.from("holdings").select("type, value, cost_basis, account:accounts(subtype)").eq("user_id", userId);
+        const { data } = await supabase.from("holdings").select("type, value, cost_basis, account:accounts(subtype)").eq("user_id", userId).eq("tracked", true);
         return JSON.stringify(holdingsSummary((data ?? []).map((h) => ({ type: h.type, value: h.value, cost_basis: h.cost_basis, account_subtype: (h.account as { subtype?: string } | null)?.subtype ?? null }))));
       },
     }),
@@ -118,10 +119,6 @@ export function summaryTools(supabase: SupabaseClient, profile: Record<string, u
         const n = await names();
         const args = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, typeof v === "string" ? unmask(v, n) : v]));
         const out = JSON.parse(await t.run(args));
-        if (name === "card_recommendations" && Array.isArray(out.cards_held)) {
-          out.cards_held_count = out.cards_held.length;
-          delete out.cards_held;
-        }
         if (name === "cancel_info") out.cancel_link_known = !!out.cancel_url;
         return JSON.stringify(scrubJson(out, n, kind));
       },

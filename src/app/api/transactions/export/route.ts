@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getUser, today } from "@/lib/data";
+import { allRows, getUser, today } from "@/lib/data";
 import { homeCurrency, ymd } from "@/lib/format";
 import { toCsv, TXN_HEAD, txnRow, type ExportTxn } from "@/lib/csv";
 
@@ -7,7 +7,7 @@ import { toCsv, TXN_HEAD, txnRow, type ExportTxn } from "@/lib/csv";
 // tag, dates). Read under row security with your own sign-in; nothing leaves this computer but the file you save.
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SELECT = "date, amount, currency, name, merchant_name, custom_name, pending, note, tags, category:categories(label), account:accounts(name, custom_name, mask), splits:transaction_splits(amount, category:categories(label))";
+const SELECT = "date, amount, currency, name, merchant_name, custom_name, pending, note, tags, category:categories(label), account:accounts(name, custom_name, mask, included), splits:transaction_splits(amount, category:categories(label))";
 const STEP = 1000, MAX = 50000;
 
 export async function GET(req: Request) {
@@ -26,8 +26,8 @@ export async function GET(req: Request) {
 
   let ids: string[] = [];
   if (category) {
-    const { data: parts } = await supabase.from("transaction_splits").select("transaction_id").eq("category_id", category).limit(5000);
-    ids = [...new Set((parts ?? []).map((p) => p.transaction_id as string))].filter((id) => UUID.test(id)).slice(0, 500);
+    const parts = await allRows<{ transaction_id: string }>((a, b) => supabase.from("transaction_splits").select("transaction_id").eq("category_id", category).order("id").range(a, b));
+    ids = [...new Set(parts.map((p) => p.transaction_id as string))].filter((id) => UUID.test(id)).slice(0, 500);
   }
   const rows: ExportTxn[] = [];
   for (let at = 0; at < MAX; at += STEP) {

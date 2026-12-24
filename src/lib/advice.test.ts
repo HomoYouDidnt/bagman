@@ -1,6 +1,6 @@
 // Run: node src/lib/advice.test.ts
 import assert from "node:assert/strict";
-import { playbook, profileFields, profileQuestions, topicsOf, validSave } from "./advice.ts";
+import { planQuestions, playbook, profileFields, profileQuestions, topicsOf, validSave } from "./advice.ts";
 
 const keys = (c?: string) => profileFields(c).map((f) => f.key);
 assert.deepEqual(keys("US"), ["filing", "income", "age", "work", "match", "health", "hsaCover", "dependents", "risk"]);
@@ -35,4 +35,16 @@ assert.match(profileQuestions("GB"), /"No 401\(k\)" \(shown as "No workplace pen
 assert.deepEqual(validSave("US", { goalPlans: [{ goal: "Buy a home", amount: 60000.4, by: "2028-10" }, { goal: "Retire early", amount: 1, by: "2030-01" }, { goal: "Buy a home", amount: -5, by: "2028-10" }] }).goalPlans, [{ goal: "Buy a home", amount: 60000, by: "2028-10" }]);
 assert.equal(validSave("US", { goalPlans: [{ goal: "Buy a home", amount: 5, by: "next year" }] }).goalPlans.length, 0);
 assert.deepEqual(validSave("GB", { hsaCover: "Just me" }).fields, {}, "HSA cover is US only");
+// The plan's one-tap questions (folded in from Optimize): US ones only in the US, the local accounts elsewhere.
+assert.equal(planQuestions("US").length, 4);
+assert.ok(planQuestions(undefined).some((q) => /HSA/.test(q)), "no country = US");
+assert.ok(planQuestions("US").some((q) => /401\(k\) match/.test(q)));
+for (const c of ["GB", "NZ", "AU", "CA", "IN", "IE", "DE"]) {
+  const qs = planQuestions(c);
+  assert.equal(qs.length, 3, c);
+  assert.ok(!qs.some((q) => /HSA|401\(k\)|\bIRA\b|\bstate\b/.test(q)), `${c}: no US accounts`);
+}
+assert.match(planQuestions("NZ")[1], /KiwiSaver/);
+assert.match(planQuestions("GB")[0], /United Kingdom/);
+assert.match(planQuestions("DE")[1], /Which tax-advantaged retirement or savings accounts can I use in Germany/);
 console.log("advice: ok");

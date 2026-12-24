@@ -8,10 +8,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useAssistant } from "@/components/Assistant";
 import { BookmarkButton, SavedList } from "@/components/Bookmarks";
-import { ADVANCED } from "@/lib/simple-mode";
 
-// Spending holds Transactions and Budgets, Bills holds the calendar and Recurring, More holds the money plan, Receipts
-// and (outside Simple mode) Optimize, Bonuses and Cards. Every page keeps its own URL.
+// Spending holds Transactions and Budgets, Bills holds the calendar and Recurring, More holds the money plan, Funds,
+// Receipts and Activity. Every page keeps its own URL.
 type Icon = ComponentType<{ size?: number; strokeWidth?: number }>;
 const LINKS: { href: string; label: string; icon: Icon }[] = [
   { href: "/", label: "Home", icon: House },
@@ -23,16 +22,15 @@ const LINKS: { href: string; label: string; icon: Icon }[] = [
 ];
 const SPENDING = [{ href: "/spending", label: "Overview" }, { href: "/transactions", label: "Transactions" }, { href: "/budgets", label: "Budgets" }];
 const BILLS = [{ href: "/calendar", label: "Calendar" }, { href: "/recurring", label: "Recurring" }];
-const PLAN = [{ href: "/plan", label: "Money plan" }, { href: "/optimize", label: "Optimize" }, { href: "/bonuses", label: "Bonuses" }, { href: "/cards", label: "Cards" }];
 const under = (path: string, href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(href + "/"));
-const tabsOf = (path: string) => [SPENDING, BILLS, PLAN].find((g) => g.some((t) => under(path, t.href)));
+const tabsOf = (path: string) => [SPENDING, BILLS].find((g) => g.some((t) => under(path, t.href)));
 const sectionOf = (path: string) =>
-  SPENDING.some((t) => under(path, t.href)) ? "/spending" : BILLS.some((t) => under(path, t.href)) ? "/calendar" : PLAN.some((t) => under(path, t.href)) ? "/more"
-  : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/connect-ai") || under(path, "/receipts") || under(path, "/activity") || under(path, "/funds") ? "/more" : undefined);
+  SPENDING.some((t) => under(path, t.href)) ? "/spending" : BILLS.some((t) => under(path, t.href)) ? "/calendar"
+  : LINKS.find((l) => under(path, l.href))?.href ?? (under(path, "/plan") || under(path, "/connect-ai") || under(path, "/receipts") || under(path, "/activity") || under(path, "/funds") ? "/more" : undefined);
 
 const TITLES: Record<string, string> = {
   "/": "Home", "/transactions": "Transactions", "/spending": "Spending", "/budgets": "Budgets", "/recurring": "Recurring", "/calendar": "Bills calendar", "/plan": "Money plan",
-  "/optimize": "Optimize", "/bonuses": "Bonuses", "/cards": "Cards", "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts", "/activity": "Activity", "/funds": "Funds",
+  "/accounts": "Accounts", "/accounts/add": "Add accounts", "/settings": "Settings", "/more": "More", "/debt": "Debt", "/connect-ai": "Connect your AI", "/receipts": "Receipts", "/activity": "Activity", "/funds": "Funds",
 };
 
 export function Nav() {
@@ -73,12 +71,10 @@ export function Nav() {
   );
 }
 
-// The tab bar on top of Spending, Bills and Plan pages. Lives in the layout, so it stays put while a tab loads.
-// cards: the Cards tab applies in the user's country (countries.ts). simple: Optimize, Bonuses and Cards stay hidden,
-// unless one of them is the page open (reached by a link), so its tab bar still makes sense.
-export function SectionTabs({ cards = true, simple = false }: { cards?: boolean; simple?: boolean }) {
+// The tab bar on top of Spending and Bills pages. Lives in the layout, so it stays put while a tab loads.
+export function SectionTabs() {
   const path = usePathname();
-  const tabs = tabsOf(path)?.filter((t) => (cards || t.href !== "/cards") && !(simple && ADVANCED.includes(t.href) && !under(path, t.href)));
+  const tabs = tabsOf(path);
   if (!tabs) return null;
   return (
     <nav data-tabs aria-label="Related pages" className="pill-tabs mb-6 max-w-full overflow-x-auto">

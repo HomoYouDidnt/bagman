@@ -42,7 +42,7 @@ test("the start passes on the database update's result, a restore's migration li
   chmodSync(dir, 0o777);
   const secrets = { dbPassword: "made-up-db-pw", authenticatorPassword: "made-up-auth-pw", jwtSecret: "made-up-jwt-" + "s".repeat(40) };
   const appDir = join(__dirname, "fixtures", "fake-app");
-  const opts = { dataDir: dir, appDir, binDirs: [pgrst], settings: { mode: "embedded" }, secrets, gatewayPort: 54378 };
+  const opts = { dataDir: dir, appDir, binDirs: [pgrst], settings: { mode: "embedded" }, secrets, gatewayPort: await require("../lib/services.cjs").freePort(54378) }; // a free one: another test file may still hold a port near it
   let s = null;
   try {
     mkdirSync(join(dir, "backups"));

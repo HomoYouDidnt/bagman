@@ -1,6 +1,6 @@
 import { Settings } from "lucide-react";
 import { AutoSync } from "@/components/AutoSync";
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AssistantProvider } from "@/components/Assistant";
@@ -10,13 +10,11 @@ import { UpdateBanner } from "@/components/DesktopUpdates";
 import { Logo } from "@/components/Logo";
 import { MoneyProvider } from "@/components/Money";
 import { Nav, PageTitle, SectionTabs, ThemeToggle, TimeZoneCookie } from "@/components/Nav";
-import { countryOf } from "@/lib/countries";
 import { amountsHidden, getUser, userTz } from "@/lib/data";
 import { HideAmounts } from "@/components/HideAmounts";
 import { fmtFor, todayIn } from "@/lib/format";
 import { linkHealth, needsUser } from "@/lib/link-health";
 import { modeOf } from "@/lib/privacy";
-import { isSimple, SIMPLE_COOKIE } from "@/lib/simple-mode";
 import { createClient } from "@/utils/supabase/server";
 
 // Accounts made before country support are treated as US (countryOf default) and get a dashboard nudge instead.
@@ -39,8 +37,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     const synced = i.last_synced_at ? Date.parse(i.last_synced_at) : 0;
     return now - synced > 6 * 3600e3 || (synced - Date.parse(i.created_at) < 4 * 3600e3 && now - synced > 10 * 60e3);
   });
-  const cards = countryOf(profile?.country).cards;
-  const simple = isSimple((await cookies()).get(SIMPLE_COOKIE)?.value);
   // Bank links that need the user, on every page but Accounts (which shows each one with its own button).
   const path = (await headers()).get("x-path") ?? "";
   const onAccounts = path.startsWith("/accounts");
@@ -67,7 +63,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       </aside>
       <div className="flex-1 min-w-0 md:py-3 md:pr-3">
         <header className="px-4 md:px-6 py-4 md:pt-2"><PageTitle today={today} /></header>
-        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs cards={cards} simple={simple} /><LinkAlert issues={linkIssues} /><UpdateBanner />{user && !path.startsWith("/settings") && <PracticeBanner userId={user.id} itemIds={(items ?? []).map((i) => i.id as string)} />}{children}</main>
+        <main className="@container bg-canvas md:rounded-3xl px-4 md:px-6 pt-6 pb-24 md:pb-6 min-h-[calc(100vh-80px)]"><SectionTabs /><LinkAlert issues={linkIssues} /><UpdateBanner />{user && !path.startsWith("/settings") && <PracticeBanner userId={user.id} itemIds={(items ?? []).map((i) => i.id as string)} />}{children}</main>
       </div>
     </AssistantProvider>
     </MoneyProvider>

@@ -8,6 +8,7 @@ export async function PracticeBanner({ userId, itemIds }: { userId: string; item
   const practice = await practiceItems(userId).catch(() => []);
   if (!practice.length) return null;
   // Real money: a bank that isn't practice, or an account typed in by hand.
+  // every account: only whether real money is typed in, against practice data
   const { count: manual } = await createAdminClient().from("accounts").select("id", { count: "exact", head: true }).eq("user_id", userId).is("item_id", null);
   const real = itemIds.some((id) => !practice.some((p) => p.id === id)) || (manual ?? 0) > 0;
   return real ? (

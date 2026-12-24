@@ -9,7 +9,8 @@ import { dateLabel, money, money0, monthStart, plural, ymd } from "@/lib/format"
 
 type Acct = { id: string; name: string; custom_name: string | null; type: string; subtype: string | null; balance: number | null; apr: number | null; debt_payment: number | null; original_amount: number | null; manual: boolean;
   pay_match: string | null; pay_amount: number | null; pay_day: number | null; owed_as_of: string | null; cal_review?: "new" | "yes" | "no" };
-type BankPay = { id: string; date: string; amount: number; name: string; merchant_name: string | null; custom_name: string | null; ignored: boolean; category: { kind: string } | null };
+type BankPay = { id: string; date: string; amount: number; name: string; merchant_name: string | null; custom_name: string | null; ignored: boolean; category: { kind: string } | null;
+  account?: { name: string; custom_name: string | null; included: boolean } | { name: string; custom_name: string | null; included: boolean }[] | null };
 const KIND: Record<string, string> = { student: "Student loan", auto: "Car loan", mortgage: "Mortgage", bnpl: "Affirm plan" };
 const span = (months: number) => (months < 12 ? plural(months, "month") : `${plural(Math.floor(months / 12), "year")}${months % 12 ? `, ${plural(months % 12, "month")}` : ""}`);
 
@@ -93,21 +94,28 @@ export default async function Debt({ searchParams }: { searchParams: Promise<{ f
   const words = [...new Set(handLoans.map((d) => (d.pay_match ?? "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim()).filter(Boolean))];
   const TX = "id, date, amount, name, merchant_name, custom_name, ignored, category:categories(kind)";
   const [linkedRes, pickRes] = await Promise.all([
-    handLoans.length ? supabase.from("loan_payments").select(`account_id, transaction:transactions(${TX})`).in("account_id", handLoans.map((d) => d.id)) : null,
-    // every account: bank payments you can pick to link to a hand-added loan
-    words.length ? supabase.from("transactions").select(`${TX}, account:accounts!inner(manual), link:loan_payments(account_id)`).eq("user_id", uid).eq("account.manual", false)
+    // every account: what's linked, a switched-off account's too, so an old link (0.5.0 and before matched them) shows
+    // with why it doesn't count and a way to take it off
+    handLoans.length ? allRows<{ account_id: string; transaction: BankPay | BankPay[] | null }>((a, b) => supabase.from("loan_payments")
+      .select(`account_id, transaction:transactions(${TX}, account:accounts(name, custom_name, included))`).in("account_id", handLoans.map((d) => d.id)).order("transaction_id").range(a, b)) : null,
+    // Bank payments you can pick to link to a hand-added loan: never a switched-off account's (it isn't your money).
+    words.length ? supabase.from("transactions").select(`${TX}, account:accounts!inner(manual), link:loan_payments(account_id)`).eq("user_id", uid).eq("account.manual", false).eq("tracked", true)
       .eq("pending", false).gt("amount", 0).gte("date", ymd(monthStart(now, -3))).or(words.flatMap((w) => [`name.ilike.*${w}*`, `merchant_name.ilike.*${w}*`]).join(","))
       .order("date", { ascending: false }).limit(200) : null,
   ]);
   const one = <T,>(x: T | T[] | null | undefined) => (Array.isArray(x) ? x[0] : x) ?? null;
-  const linked = ((linkedRes?.data ?? []) as unknown as { account_id: string; transaction: BankPay | BankPay[] | null }[]).map((r) => ({ account_id: r.account_id, t: one(r.transaction) })).filter((r) => r.t);
+  const linked = (linkedRes ?? []).map((r) => ({ account_id: r.account_id, t: one(r.transaction) })).filter((r) => r.t);
   const pickable = ((pickRes?.data ?? []) as unknown as (BankPay & { link: { account_id: string | null } | { account_id: string | null }[] | null })[]).map((t) => ({ ...t, linkedTo: one(t.link)?.account_id ?? null }));
   const txName = (t: BankPay) => t.custom_name || t.merchant_name || t.name;
   const txLabel = (t: BankPay) => `${dateLabel(t.date, { month: "short", day: "numeric" })} · ${money(Number(t.amount))} · ${txName(t)}`;
   const bank = (d: (typeof items)[number]) => {
     const asOf = d.owed_as_of ?? "0000-01-01", word = (d.pay_match ?? "").toLowerCase();
     const paid = linked.filter((r) => r.account_id === d.id).map((r) => r.t!).sort((a, b) => b.date.localeCompare(a.date))
-      .map((t) => ({ id: t.id, label: txLabel(t), counted: !t.ignored && (t.category?.kind ?? "transfer") === "transfer" && t.date > asOf }));
+      .map((t) => {
+        // A payment out of an account you switched off doesn't count (migration 0052); say which and why.
+        const from = one(t.account ?? null), off = from && !from.included ? from.custom_name || from.name : null;
+        return { id: t.id, label: txLabel(t), off, counted: !off && !t.ignored && (t.category?.kind ?? "transfer") === "transfer" && t.date > asOf };
+      });
     const picks = word ? pickable.filter((t) => t.linkedTo !== d.id && t.date > asOf && `${t.merchant_name ?? ""} ${t.name} ${t.custom_name ?? ""}`.toLowerCase().includes(word))
       .map((t) => ({ id: t.id, label: txLabel(t) + (t.linkedTo ? " (on another loan)" : "") })) : [];
     return { paid, picks };

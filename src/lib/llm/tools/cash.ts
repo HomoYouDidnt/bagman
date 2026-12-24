@@ -8,7 +8,7 @@ import type { Tool } from "@/lib/llm/shared";
 const tool = <S extends z.ZodObject>(t: { name: string; description: string; schema: S; run: (input: z.infer<S>) => Promise<string> }) => t as unknown as Tool;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-// Safe to spend, idle cash and the 401(k) match check, from the same math as the Dashboard and Optimize cards.
+// Safe to spend, idle cash and the 401(k) match check, from the same math as the Dashboard and the money plan.
 export function cashTools(supabase: SupabaseClient, profile?: Record<string, unknown>): Tool[] {
   const load = () => cashInsights(supabase, profile as { match?: string; income?: string });
   return [
@@ -37,7 +37,7 @@ export function cashTools(supabase: SupabaseClient, profile?: Record<string, unk
       schema: z.object({}),
       run: async () => {
         const { match: m } = await load();
-        if (m.status !== "ok") return JSON.stringify({ status: m.status, note: "Ask the user to set their 401(k) match and income range on the Optimize tab under Plan." });
+        if (m.status !== "ok") return JSON.stringify({ status: m.status, note: "Ask the user to set their 401(k) match and income range in their money profile on the Money plan page." });
         return JSON.stringify({
           match_cap_pct: m.cap, estimated_gross_pay: r2(m.gross), pay_source: m.source, take_home_assumed: m.source === "profile" ? null : TAKE_HOME,
           contribution_pct: m.pct == null ? null : r2(m.pct),

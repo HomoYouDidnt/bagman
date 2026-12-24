@@ -49,11 +49,22 @@ async function pick<T extends { id: string }>(rows: T[], ref: string, nameOf: (r
 }
 
 type Rec = { id: string; merchant_name: string; last_date: string | null; active: boolean; cal_review: string; is_income: boolean;
-  ended_on: string | null; my_amount: number | null; my_frequency: string | null; my_next: string | null; my_category_id: string | null };
+  ended_on: string | null; my_amount: number | null; my_frequency: string | null; my_next: string | null; my_category_id: string | null; home_tracked: boolean };
+// A repeating charge by name is one on an account you count: "cancel Netflix" never lands on a switched-off account's
+// Netflix (0.5.1 searched every account). By id (a button on a row you pressed) it's that row, wherever it is.
 const stream = async (c: Ctx, ref: string, only?: (r: Rec) => boolean) => {
-  const rows = (await ok(c.db.from("recurring").select("id, merchant_name, last_date, active, cal_review, is_income, ended_on, my_amount, my_frequency, my_next, my_category_id").eq("user_id", c.uid))) as Rec[];
-  const pool = only ? rows.filter(only) : rows;
-  return { s: await pick(pool.length ? pool : rows, ref, (r) => r.merchant_name, (r) => `${r.active ? 1 : 0}${r.last_date ?? ""}`, "repeating charge"), all: rows };
+  // every account: by id it's the row you pressed; by name only switched-on ones are searched, below
+  const rows = (await ok(c.db.from("recurring").select("id, merchant_name, last_date, active, cal_review, is_income, ended_on, my_amount, my_frequency, my_next, my_category_id, home_tracked").eq("user_id", c.uid))) as Rec[];
+  const byId = !!ITEM.exec(ref) || UUID.test(ref);
+  const mine = byId ? rows : rows.filter((r) => r.home_tracked);
+  const pool = only ? mine.filter(only) : mine;
+  try {
+    return { s: await pick(pool.length ? pool : mine, ref, (r) => r.merchant_name, (r) => `${r.active ? 1 : 0}${r.last_date ?? ""}`, "repeating charge"), all: mine };
+  } catch (e) {
+    if (!byId && e instanceof Refused && rows.some((r) => !r.home_tracked && norm(r.merchant_name).includes(norm(ref))))
+      throw new Refused(`${ref} is on an account you switched off, so it isn't yours here. Switch the account on in Accounts to change it.`);
+    throw e;
+  }
 };
 const category = async (c: Ctx, label: string) => {
   const rows = (await ok(c.db.from("categories").select("id, label, key"))) as { id: string; label: string; key: string | null }[];
@@ -61,13 +72,26 @@ const category = async (c: Ctx, label: string) => {
 };
 type Acct = { id: string; name: string; custom_name: string | null; manual: boolean; type: string; included: boolean; pay_amount: number | null; pay_day: number | null; pay_match: string | null; apr: number | null };
 const account = async (c: Ctx, ref: string, only?: (a: Acct) => boolean, what = "account") => {
+  // every account: you name the account to change (switching one back on, renaming it); a fund's filter is savingsLike
   const rows = (await ok(c.db.from("accounts").select("id, name, custom_name, manual, type, included, pay_amount, pay_day, pay_match, apr").eq("user_id", c.uid))) as Acct[];
   return pick(only ? rows.filter(only) : rows, ref, (a) => a.custom_name || a.name, () => "", what);
 };
 type FundRow = { id: string; name: string; target: number; saved: number; account_id: string | null; sort: number; saved_month: string | null; saved_month_amount: number; created_at: string; user_id: string };
+// every account: the rows themselves, to change or undo; what a fund counts is loadFunds' (funds-load.ts)
 const funds = async (c: Ctx) => (await ok(c.db.from("funds").select("*").eq("user_id", c.uid), "Funds aren't set up yet. Restart Bagman to finish its update.")) as FundRow[];
-// The accounts a fund can count: cash you keep in the bank (savings, checking, money market), never a card or a loan.
-const savingsLike = (a: Acct) => a.type === "depository";
+// The accounts a fund can count: cash you keep in the bank (savings, checking, money market), never a card or a loan,
+// and only one you count: a switched-off account isn't your money.
+const savingsLike = (a: Acct) => a.type === "depository" && a.included;
+const fundAccount = async (c: Ctx, ref: string) => {
+  try {
+    return await account(c, ref, savingsLike, "savings account");
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    const off = await account(c, ref, (a) => a.type === "depository" && !a.included).catch(() => null);
+    if (off) throw new Refused(`${off.custom_name || off.name} is switched off, so a fund can't count it. Switch it on in Accounts first.`);
+    throw e;
+  }
+};
 const prior = <T extends Record<string, unknown>>(row: T, keys: string[]) => Object.fromEntries(keys.map((k) => [k, row[k] ?? null]));
 const upd = async (c: Ctx, table: Table, id: string, set: Record<string, unknown>, before: Record<string, unknown>): Promise<Step> => {
   await ok(c.db.from(table).update(set).eq("id", id));
@@ -148,6 +172,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     } catch (e) {
       if (!(e instanceof Refused)) throw e;
       const l = await account(c, a.item, (x) => x.manual && x.type === "loan", "loan");
+      // every account: one row by id, for its undo
       const before = (await ok(c.db.from("accounts").select("cal_review").eq("id", l.id).single())) as { cal_review: string };
       const undo = [await upd(c, "accounts", l.id, { cal_review: review }, before)];
       return { summary: a.add ? `Added ${l.custom_name || l.name} to the calendar.` : `${l.custom_name || l.name} stays off the calendar.`, undo };
@@ -228,6 +253,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     if (!Object.keys(set).length) throw new Refused("Say what to change.");
     // Your payment, day or next date wins over Affirm's mail from now on; undo puts the flag back as it was.
     if (["pay_amount", "pay_day", "pay_next"].some((k) => k in set)) set.pay_by_hand = true;
+    // every account: one row by id, for its undo
     const before = (await ok(c.db.from("accounts").select(Object.keys(set).join(", ")).eq("id", l.id).single())) as unknown as Record<string, unknown>;
     const undo = [await upd(c, "accounts", l.id, set, before)];
     await c.db.rpc("match_loan_payments");
@@ -249,6 +275,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     return { summary: `Deleted ${x.custom_name || x.name}.`, undo: null };
   },
   "transaction.edit": async (c, a) => {
+    // every account: the one row you pressed, by id (the Transactions list shows every account's)
     const t = (await ok(c.db.from("transactions").select("id, name, category_id, custom_name, note, ignored").eq("id", a.transaction).maybeSingle())) as Record<string, unknown> | null;
     if (!t) throw new Refused("I couldn't find that transaction.");
     const set: Record<string, unknown> = {};
@@ -261,6 +288,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     return { summary: `Changed ${t.custom_name || t.name}.`, undo };
   },
   "transaction.delete": async (c, a) => {
+    // every account: the one row you pressed, by id
     const t = (await ok(c.db.from("transactions").select("id, name, manual").eq("id", a.transaction).maybeSingle())) as { id: string; name: string; manual: boolean } | null;
     if (!t) throw new Refused("I couldn't find that transaction.");
     if (!t.manual) throw new Refused("That one came from your bank, so the next sync would bring it back. Leave it out of your totals instead.");
@@ -276,7 +304,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
   "fund.add": async (c, a) => {
     const rows = await funds(c);
     if (rows.some((f) => norm(f.name) === norm(a.name))) throw new Refused(`You already have a fund called ${a.name}.`);
-    const acct = a.account ? await account(c, a.account, savingsLike, "savings account") : null;
+    const acct = a.account ? await fundAccount(c, a.account) : null;
     const sort = rows.reduce((m, f) => Math.max(m, Number(f.sort) + 1), 0);
     const made = (await ok(c.db.from("funds").insert({ name: a.name, target: a.target, saved: a.saved ?? 0, account_id: acct?.id ?? null, sort: Math.min(sort, 10000) }).select("id").single())) as { id: string };
     return { summary: `Added the fund ${a.name}, ${money(a.target)} target.`, undo: [{ op: "delete", table: "funds", id: made.id }] };
@@ -287,7 +315,7 @@ const RUN: Record<string, (c: Ctx, a: Args) => Promise<Done>> = {
     if (a.name && norm(a.name) !== norm(f.name) && rows.some((r) => r.id !== f.id && norm(r.name) === norm(a.name))) throw new Refused(`You already have a fund called ${a.name}.`);
     const set: Record<string, unknown> = Object.fromEntries(Object.entries({ name: a.name, target: a.target, saved: a.saved, sort: a.sort }).filter(([, v]) => v !== undefined));
     if (a.account === null) set.account_id = null;
-    else if (a.account) set.account_id = (await account(c, a.account, savingsLike, "savings account")).id;
+    else if (a.account) set.account_id = (await fundAccount(c, a.account)).id;
     if (!Object.keys(set).length) throw new Refused("Say what to change.");
     const undo = [await upd(c, "funds", f.id, set, prior(f, Object.keys(set)))];
     return { summary: `Changed ${f.name}.`, undo };
@@ -317,9 +345,6 @@ async function dropOnce(c: Ctx, id: string): Promise<Step[]> {
   await ok(c.db.from("cal_changes").delete().eq("id", id));
   return [{ op: "insert", table: "cal_changes", row }];
 }
-
-/** Every action Ask Bagman can run has its code here (actions.test.ts checks). */
-export const RUNS = Object.keys(RUN);
 
 export type Result = { ok: true; summary: string; log: string | null; undoable: boolean } | { ok: false; error: string; status: number };
 

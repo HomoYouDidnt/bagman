@@ -8,12 +8,14 @@
 // - What you marked as saved comes first and the account tops it up, so a fund never counts past its target from the
 //   account, and an overdrawn or unknown balance counts as nothing.
 // - Progress is capped at 100% for the bar, but what you marked as saved is shown as is, even past the target.
+// - An account you switched off (Include in totals) isn't your money: a fund pointing at one counts $0 from it and
+//   says why (accountOff), until you switch it back on or pick another. 0.5.1 counted its balance.
 
 export type Fund = {
   id: string; name: string; target: number; saved: number; account_id?: string | null; sort?: number | null; created_at?: string | null;
   saved_month?: string | null; saved_month_amount?: number | null;
 };
-export type FundView = Fund & { fromAccount: number; total: number; share: number; left: number; done: boolean };
+export type FundView = Fund & { fromAccount: number; total: number; share: number; left: number; done: boolean; accountOff: boolean };
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const num = (n: unknown) => (Number.isFinite(Number(n)) ? Number(n) : 0);
@@ -22,10 +24,11 @@ const num = (n: unknown) => (Number.isFinite(Number(n)) ? Number(n) : 0);
 export const inOrder = <T extends Fund>(funds: T[]) =>
   [...funds].sort((a, b) => num(a.sort) - num(b.sort) || String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")) || a.name.localeCompare(b.name));
 
-/** Each fund's progress. balances: account id to its balance (home currency); a missing account counts nothing. */
-export function fundProgress(funds: Fund[], balances: Map<string, number | null | undefined>): FundView[] {
+/** Each fund's progress. balances: account id to its balance (home currency); a missing account counts nothing.
+ *  off: accounts you switched off, which count nothing even if a balance for one is passed. */
+export function fundProgress(funds: Fund[], balances: Map<string, number | null | undefined>, off: ReadonlySet<string> = new Set()): FundView[] {
   const pool = new Map<string, number>();
-  for (const [id, b] of balances) pool.set(id, Math.max(0, num(b)));
+  for (const [id, b] of balances) if (!off.has(id)) pool.set(id, Math.max(0, num(b)));
   return inOrder(funds).map((f) => {
     const target = Math.max(0, num(f.target)), saved = Math.max(0, num(f.saved));
     let fromAccount = 0;
@@ -35,7 +38,7 @@ export function fundProgress(funds: Fund[], balances: Map<string, number | null 
       pool.set(f.account_id, r2(have - fromAccount));
     }
     const total = r2(saved + fromAccount);
-    return { ...f, target, saved, fromAccount, total, share: target > 0 ? Math.min(1, total / target) : 0, left: r2(Math.max(0, target - total)), done: target > 0 && total >= target };
+    return { ...f, target, saved, fromAccount, total, accountOff: !!f.account_id && off.has(f.account_id), share: target > 0 ? Math.min(1, total / target) : 0, left: r2(Math.max(0, target - total)), done: target > 0 && total >= target };
   });
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Wrench, Bell, Bot, Check, CircleAlert, X, Database, Landmark, Link2, Palette, RefreshCw, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
+import { Wrench, Bell, Bot, Check, CircleAlert, X, Database, Landmark, Palette, RefreshCw, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { BigAlertCard } from "@/components/BigAlertCard";
 import { ToneCard } from "@/components/ToneCard";
@@ -14,7 +14,6 @@ import { CountryField } from "@/components/CountryPicker";
 import { Dropdown } from "@/components/Dropdown";
 import { Modal } from "@/components/Modal";
 import { ThemeToggle } from "@/components/Nav";
-import { SimpleSwitch } from "@/components/SimpleSwitch";
 import { HideAmounts } from "@/components/HideAmounts";
 import { SignOut } from "@/components/SignOut";
 import { countryOf } from "@/lib/countries";
@@ -26,7 +25,7 @@ import { createClient, updateMeta } from "@/utils/supabase/client";
 import { Body, ExtLink } from "../../setup/SetupChecklist";
 import { Segmented } from "../../setup/SetupActions";
 
-type Group = "profile" | "banks" | "database" | "alerts" | "ai" | "referrals" | "appearance" | "advanced" | "improve";
+type Group = "profile" | "banks" | "database" | "alerts" | "ai" | "appearance" | "advanced" | "improve";
 type Mode = "sandbox" | "production";
 type Profile = Record<string, unknown> & { country?: string; currency?: string };
 
@@ -36,20 +35,19 @@ const NAV: { id: Group; label: string; icon: LucideIcon; what: string }[] = [
   { id: "database", label: "Database", icon: Database, what: "Bagman's own database, on this computer. Clear your data here." },
   { id: "alerts", label: "Alerts", icon: Bell, what: "Your big-purchase red flag, what never counts, and how nudges are worded." },
   { id: "ai", label: "AI assistant", icon: Bot, what: "What answers when you ask Bagman about your money." },
-  { id: "referrals", label: "Referral links", icon: Link2, what: "Your own links for the Cards page." },
   { id: "appearance", label: "Appearance", icon: Palette, what: "How Bagman looks on this device." },
   { id: "advanced", label: "Advanced", icon: SlidersHorizontal, what: "Local model, Claude Code and testing shortcuts." },
   { id: "improve", label: "Improve Bagman", icon: Wrench, what: "Updates, and how to change Bagman yourself. Your AI app can do the coding." },
 ];
 
 // Which settings page each /setup section belongs on. Sections added later land by what they're about.
-const PLACE: Record<string, Group> = { plaid: "banks", akahu: "banks", enablebanking: "banks", basiq: "banks", belvo: "banks", ai: "ai", referrals: "referrals", local: "advanced", devlogin: "advanced" };
+const PLACE: Record<string, Group> = { plaid: "banks", akahu: "banks", enablebanking: "banks", basiq: "banks", belvo: "banks", ai: "ai", local: "advanced", devlogin: "advanced" };
 const groupOf = (s: Section): Group => PLACE[s.id] ?? (/bank/i.test(`${s.title} ${s.what}`) ? "banks" : "advanced");
 // Server setup (keys, database, model, testing shortcuts). Only shown on the machine that runs Bagman.
-const SERVER: Group[] = ["banks", "database", "referrals", "advanced"];
+const SERVER: Group[] = ["banks", "database", "advanced"];
 const attention = (s: Section) => s.status === "error" || (s.status === "todo" && s.kind !== "more");
 
-export function Settings({ signedIn, local, folder, email, profile, mode, testItems, message, aiMode, initialGroup, simple = true, hidden = false }: { simple?: boolean; hidden?: boolean; signedIn: boolean; local: boolean; folder: string; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
+export function Settings({ signedIn, local, folder, email, profile, mode, testItems, message, aiMode, initialGroup, hidden = false }: { hidden?: boolean; signedIn: boolean; local: boolean; folder: string; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
   const [group, setGroup] = useState<Group>(NAV.some((n) => n.id === initialGroup) ? (initialGroup as Group) : "profile");
   const [data, setData] = useState<SetupStatus | null>(null);
   const [failed, setFailed] = useState(false);
@@ -132,11 +130,6 @@ export function Settings({ signedIn, local, folder, email, profile, mode, testIt
           </Card>
         )}
         {group === "appearance" && (
-          <Card title="Menus">
-            <SimpleSwitch simple={simple} />
-          </Card>
-        )}
-        {group === "appearance" && (
           <Card title="Hide amounts" what="Every amount shows as dots, for a call or a shared screen. The eye at the top of every page does the same. Exports still have the real numbers.">
             <HideAmounts hidden={hidden} label />
           </Card>
@@ -156,9 +149,6 @@ export function Settings({ signedIn, local, folder, email, profile, mode, testIt
         )}
         {group === "ai" && <AiDataCard initial={aiMode} />}
         {group === "ai" && <ModelCard />}
-        {!local && (SERVER.includes(group) || group === "ai") && (
-          <Card title="Managed by the server owner" what="Bank keys, the database and the AI model are set up on the computer that runs Bagman. Open Bagman there to change them." />
-        )}
         {local && !data && !failed && !["profile", "appearance", "improve"].includes(group) && <div className="card h-40 animate-pulse" aria-busy="true" />}
         {group === "banks" && testItems.length > 0 && (
           <div id="test-data">
@@ -238,15 +228,15 @@ function ProfileCards({ email, profile }: { email: string; profile: Profile }) {
           {msg && <span className="text-sm text-muted">{msg}</span>}
         </div>
       </Card>
-      <Card title="Money profile" what="Filing status, income, goals and more. Ask Bagman and Optimize use it to tailor advice.">
-        <Link href="/optimize#profile" className="btn inline-block">Edit money profile</Link>
+      <Card title="Money profile" what="Filing status, income, goals and more. Ask Bagman and your money plan use it to tailor advice.">
+        <Link href="/plan#profile" className="btn inline-block">Edit money profile</Link>
       </Card>
-      <Card title="Credit range" what="Picks which cards fit you on the Cards page. You choose it; Bagman doesn't pull your credit.">
+      <Card title="Credit range" what="Keeps card ideas in your plan and on Recurring to cards that fit you. You choose it; Bagman doesn't pull your credit.">
         <p className="text-sm">
           {bandLabel(credit?.band) ?? "Not set"}
           {credit?.asOf && <span className="text-muted"> · Last checked {monthText(credit.asOf)}</span>}
         </p>
-        <Link href="/optimize#profile" className="btn inline-block">Edit in money profile</Link>
+        <Link href="/plan#profile" className="btn inline-block">Edit in money profile</Link>
       </Card>
       <Card title="Transaction rules" what="Change categories, names and more on matching transactions.">
         <Link href="/transactions/rules" className="btn inline-block">Manage rules</Link>

@@ -4,12 +4,10 @@ import { HYSA_APY } from "./insights.ts";
 import { deterministicMoves, ladder, type Facts } from "./plan.ts";
 
 // Assumptions, not quotes. Each one is named next to the chart.
-export const RETURNS = [0, 0.04, 0.06, 0.08] as const; // a year, before inflation
 export const DEFAULT_RETURN = 0.06;
 export const SAVINGS_RATE = HYSA_APY; // emergency fund and high-yield savings: a typical high-yield rate
 export const UNKNOWN_DELAY = 12; // months until gated moves start when there is no spare money to time it with
 export const MAX_DELAY = 60;
-export const HORIZONS = [1, 5, 10, 30] as const; // years
 
 export type Bucket = "kept" | "tax" | "invested" | "savings";
 export type PMove = {
