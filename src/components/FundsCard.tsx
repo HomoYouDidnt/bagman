@@ -35,15 +35,16 @@ export function FundsCard({ funds, accounts, missing }: { funds: FundView[]; acc
 
   return (
     <section className="card p-6 space-y-5" aria-label="Funds">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
+      <div className="space-y-1">
+        {/* The button sits beside the title, not the paragraph, so the text keeps the card's width on a phone. */}
+        <div className="flex items-center justify-between gap-4">
           <div className="card-title">Funds</div>
-          <p className="text-sm text-muted">
-            Money you&apos;re putting aside for something, like a car repair or a health emergency. No real money moves here: a fund is a number you keep,
-            and it can also count the balance of a savings account. &quot;Saved so far&quot; on <Link href="/budgets" className="underline underline-offset-2 hover:text-ink">Budgets</Link> can go toward one.
-          </p>
+          {!adding && <button type="button" className="btn shrink-0" onClick={() => setAdding(true)}>Add a fund</button>}
         </div>
-        {!adding && <button type="button" className="btn shrink-0" onClick={() => setAdding(true)}>Add a fund</button>}
+        <p className="text-sm text-muted">
+          Money you&apos;re putting aside for something, like a car repair or a health emergency. No real money moves here: a fund is a number you keep,
+          and it can also count the balance of a savings account. &quot;Saved so far&quot; on <Link href="/budgets" className="underline underline-offset-2 hover:text-ink">Budgets</Link> can go toward one.
+        </p>
       </div>
 
       {adding && (
@@ -113,15 +114,16 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
   return (
     <li className="space-y-2">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="font-medium truncate">{f.name}{f.done && <span className="ml-2 text-xs text-good">Full</span>}</span>
-        <span className="tabular text-sm"><span className="font-medium">{money0(f.total)}</span> <span className="text-muted">of {money0(f.target)}</span></span>
+        <span className="font-medium truncate min-w-0" title={f.name}>{f.name}{f.done && <span className="ml-2 text-xs text-good">Full</span>}</span>
+        <span className="tabular text-sm shrink-0 whitespace-nowrap"><span className="font-medium">{money0(f.total)}</span> <span className="text-muted">of {money0(f.target)}</span></span>
       </div>
       <div className="h-2 rounded-full bg-canvas overflow-hidden" role="progressbar" aria-label={`${f.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(f.share * 100)}>
         <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${f.share * 100}%`, background: f.done ? "var(--good)" : "var(--ink)" }} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span>
-          {money0(f.saved)} put aside{f.account_id ? ` + ${money0(f.fromAccount)} from ${acctName(f.account_id)}` : ""}{f.left > 0 ? `, ${money0(f.left)} to go` : ""}
+          {/* "+ $0 from Savings" read as a mistake: say why the account adds nothing (a fund before it took the balance, or it's empty). */}
+          {money0(f.saved)} put aside{f.account_id ? (f.fromAccount > 0 ? ` + ${money0(f.fromAccount)} from ${acctName(f.account_id)}` : f.saved >= f.target ? "" : `, nothing left in ${acctName(f.account_id)} to count`) : ""}{f.left > 0 ? `, ${money0(f.left)} to go` : ""}
         </span>
         <span className="flex gap-3">
           <button type="button" className="underline underline-offset-2 hover:text-ink" disabled={busy} onClick={() => setMode(mode === "add" ? "" : "add")}>Add money</button>
@@ -145,8 +147,8 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
 
       {mode === "edit" && (
         <form className="space-y-3 rounded-2xl bg-canvas p-4 text-sm" onSubmit={(e) => { e.preventDefault(); saveEdit(); }}>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className="space-y-1 sm:col-span-3"><span className="text-muted">Name</span>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 sm:col-span-2"><span className="text-muted">Name</span>
               <input className="input w-full" maxLength={80} value={edit.name} disabled={busy} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
             </label>
             <label className="space-y-1"><span className="text-muted">Target</span>
@@ -156,7 +158,7 @@ function FundRow({ f, busy, accounts, acctName, run, refresh, money0 }: {
               <input className="input w-full tabular" inputMode="decimal" value={edit.saved} disabled={busy} onChange={(e) => setEdit({ ...edit, saved: clean(e.target.value) })} />
             </label>
             {accounts.length > 0 && (
-              <label className="space-y-1 sm:col-span-3"><span className="text-muted">Count a savings account&apos;s balance</span>
+              <label className="space-y-1 sm:col-span-2"><span className="text-muted">Count a savings account&apos;s balance</span>
                 <AccountPick accounts={accounts} value={edit.account} disabled={busy} onChange={(v) => setEdit({ ...edit, account: v })} />
               </label>
             )}

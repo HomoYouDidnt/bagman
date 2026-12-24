@@ -44,9 +44,36 @@ async function writableColumns(client, table) {
 
 // Replaces what's in the database with the file's rows. Run by the database owner, after the app's migrations.
 // Only columns both sides have are copied, so an older backup fits a newer database.
+// Every backup Bagman has made lists each of its tables, empty or not, as a list of rows, and has these: a file that
+// doesn't is cut down or hand-edited, and putting it back would replace everything with nothing.
+const CORE_TABLES = ["auth.users", "public.accounts", "public.categories", "public.transactions"];
 function checkBackup(data) {
-  if (!LEGACY_APP_TAGS.includes(data?.app) || data.format !== 1 || typeof data.tables !== "object" || !data.tables) throw new Error("That isn't a Bagman backup.");
+  if (!LEGACY_APP_TAGS.includes(data?.app) || typeof data.tables !== "object" || !data.tables || Array.isArray(data.tables)) throw new Error("That isn't a Bagman backup.");
+  if (Number.isInteger(data.format) && data.format > 1) throw Object.assign(new Error("This backup is from a newer Bagman than this one. Update Bagman, then restore it."), { code: "BACKUP_NEWER" });
+  if (data.format !== 1) throw new Error("That isn't a Bagman backup.");
+  const odd = Object.keys(data.tables).find((t) => !Array.isArray(data.tables[t]) || data.tables[t].some((r) => !r || typeof r !== "object" || Array.isArray(r)));
+  const missing = CORE_TABLES.filter((t) => !(t in data.tables));
+  if (odd || missing.length) throw Object.assign(new Error(`That isn't a whole Bagman backup: part of it is missing or damaged (${odd ? `${odd} isn't a list of rows` : `no ${missing.join(", ")}`}).`), { code: "BACKUP_BROKEN" });
   return data;
+}
+
+// With keys off while rows go in, nothing stops a row that points at nothing: a transaction of someone the file doesn't
+// have, say. Every foreign key is checked before the rows are kept; one that doesn't hold and nothing is kept.
+async function checkKeys(client) {
+  const { rows: keys } = await client.query(
+    `select format('%I.%I', cn.nspname, c.relname) as child, format('%I.%I', pn.nspname, p.relname) as parent,
+       array(select format('%I', a.attname) from unnest(k.conkey) with ordinality x(n, i) join pg_attribute a on a.attrelid = k.conrelid and a.attnum = x.n order by x.i) as cols,
+       array(select format('%I', a.attname) from unnest(k.confkey) with ordinality x(n, i) join pg_attribute a on a.attrelid = k.confrelid and a.attnum = x.n order by x.i) as refs
+       from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_namespace cn on cn.oid = c.relnamespace
+       join pg_class p on p.oid = k.confrelid join pg_namespace pn on pn.oid = p.relnamespace
+      where k.contype = 'f' and cn.nspname in ('public', 'auth') order by 1, 2`,
+  );
+  for (const k of keys) {
+    const set = k.cols.map((c) => `x.${c} is not null`).join(" and ");
+    const on = k.cols.map((c, i) => `p.${k.refs[i]} = x.${c}`).join(" and ");
+    const { rows } = await client.query(`select count(*)::int as n from ${k.child} x where ${set} and not exists (select 1 from ${k.parent} p where ${on})`);
+    if (rows[0].n) throw Object.assign(new Error(`This backup's rows don't hold together: ${rows[0].n} in ${k.child} belong to ${k.parent === "auth.users" ? "someone" : "a row"} the backup doesn't have (${k.parent}).`), { code: "BACKUP_BROKEN" });
+  }
 }
 
 async function importData(client, data) {
@@ -92,6 +119,7 @@ async function importData(client, data) {
         where n.nspname in ('public', 'auth') and c.relkind = 'r' and a.attnum > 0 and pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) is not null`,
     );
     for (const s of seqs) await client.query(`select setval($1, coalesce((select max("${s.col.replace(/"/g, '""')}") from ${s.tbl}), 0) + 1, false)`, [s.seq]);
+    await checkKeys(client);
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => {});

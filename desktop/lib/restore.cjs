@@ -14,7 +14,7 @@
 // A restore cut short (Bagman closed partway, a power cut) is noticed at the next start: a marker file
 // (restore-in-progress.json, naming the old folder) is written before the database moves, and goes only once the
 // restore has finished or been undone. undoCutShortRestore puts things back from it before Bagman opens db/.
-const { existsSync, readFileSync, renameSync, rmSync, readdirSync, unlinkSync } = require("node:fs");
+const { existsSync, readFileSync, renameSync, rmSync, readdirSync, unlinkSync, writeFileSync } = require("node:fs");
 const { basename, join } = require("node:path");
 const { checkBackup, importData, unpack, safetyBackup, mirrorReceipts } = require("./backup.cjs");
 const { durableWrite } = require("./config.cjs");
@@ -59,6 +59,8 @@ function readMarker(dataDir) {
   try { text = readFileSync(markerPath(dataDir), "utf8"); } catch { return null; }
   try {
     const m = JSON.parse(text);
+    // A finished restore whose marker couldn't be deleted (a scanner held it) says so instead: nothing to undo.
+    if (m?.done === true) { try { unlinkSync(markerPath(dataDir)); } catch {} return null; }
     if (m?.aside === null) return { aside: null };
     if (typeof m?.aside === "string" && /^db-before-restore-[\w.-]+$/.test(m.aside)) return { aside: m.aside };
     return { aside: null, unreadable: true };
@@ -68,7 +70,17 @@ function readMarker(dataDir) {
 }
 const writeMarker = (dataDir, aside, now) => durableWrite(markerPath(dataDir), JSON.stringify({ aside: aside ? basename(aside) : null, started: now.toISOString() }));
 function clearMarker(dataDir, log) {
-  try { unlinkSync(markerPath(dataDir)); } catch (e) { if (e?.code !== "ENOENT") log(`[restore] couldn't remove ${MARKER}: ${e?.code ?? e?.message}`); }
+  try { unlinkSync(markerPath(dataDir)); } catch (e) {
+    if (e?.code === "ENOENT") return;
+    log(`[restore] couldn't remove ${MARKER}: ${e?.code ?? e?.message}`);
+    // Left as it was, the next start would take a finished restore for a cut-short one and undo it. Marked done
+    // instead, the next start just removes it.
+    const done = JSON.stringify({ done: true });
+    try { durableWrite(markerPath(dataDir), done); } catch {
+      // Replacing it can be refused where writing into it isn't (a scanner that shares the file for writing).
+      try { writeFileSync(markerPath(dataDir), done); } catch (e2) { log(`[restore] couldn't mark ${MARKER} done either: ${e2?.code ?? e2?.message}`); }
+    }
+  }
 }
 
 // What the start page says when the old database folder couldn't be put back.
@@ -144,7 +156,7 @@ async function restoreBackup({ file, dataDir, migrations, pool = null, stop, sta
   try {
     data = checkBackup(unpack(readFileSync(file)));
   } catch (e) {
-    refuse(e?.code === "ENOENT" ? Object.assign(new Error("That backup file isn't there any more."), { code: "ENOENT" }) : new Error("That isn't a Bagman backup."));
+    refuse(e?.code === "ENOENT" ? Object.assign(new Error("That backup file isn't there any more."), { code: "ENOENT" }) : e?.code === "BACKUP_NEWER" || e?.code === "BACKUP_BROKEN" ? e : new Error("That isn't a Bagman backup."));
   }
   let only;
   try { only = backupLevel(data, migrations); } catch (e) { refuse(e); }

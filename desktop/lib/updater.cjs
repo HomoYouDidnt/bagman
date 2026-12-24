@@ -111,21 +111,31 @@ async function download(manifest, { repo, dir, fetchImpl = fetch, base = "https:
   const hash = createHash("sha256");
   let size = 0;
   const out = createWriteStream(part, { mode: 0o600 });
+  // A write that fails (the disk is full) is an "error" event: with no listener it's an uncaught exception, a crash in
+  // Electron's main process, and a "drain" that never comes. Kept here and thrown, and the part file goes on any failure.
+  let failed = null;
+  out.on("error", (e) => { failed ??= e; });
+  const settled = (ev) => new Promise((res) => { const done = () => { out.off(ev, done); out.off("error", done); res(); }; out.once(ev, done); out.once("error", done); });
   try {
-    for await (const chunk of r.body) {
-      size += chunk.length;
-      if (size > manifest.size) throw new Error("download bigger than the release says");
-      hash.update(chunk);
-      if (!out.write(chunk)) await new Promise((res) => out.once("drain", res));
+    try {
+      for await (const chunk of r.body) {
+        if (failed) throw failed;
+        size += chunk.length;
+        if (size > manifest.size) throw new Error("download bigger than the release says");
+        hash.update(chunk);
+        if (!out.write(chunk)) await settled("drain");
+      }
+    } finally {
+      if (!out.destroyed) { const end = settled("finish"); out.end(); await end; }
+      if (!out.closed && out.close) await new Promise((res) => out.close(() => res()));
     }
-  } finally {
-    await new Promise((res) => out.end(res));
-  }
-  if (size !== manifest.size || hash.digest("hex") !== manifest.sha256) {
+    if (failed) throw failed;
+    if (size !== manifest.size || hash.digest("hex") !== manifest.sha256) throw new Error("download doesn't match the signed release");
+    renameSync(part, dest);
+  } catch (e) {
     rmSync(part, { force: true });
-    throw new Error("download doesn't match the signed release");
+    throw e;
   }
-  renameSync(part, dest);
   return dest;
 }
 
@@ -263,11 +273,17 @@ function outcome({ pending, current, logText = "" }) {
   const version = pending?.version;
   if (!version) return null;
   if (current === version) return { ok: true, version, from: pending.from ?? null };
-  const lines = String(logText).split(/\r?\n/);
+  // Only this try's lines: the log keeps earlier tries (an earlier failure isn't why this one didn't finish), and
+  // "started 0.5.20" isn't a try at 0.5.2.
+  const esc = version.replace(/\./g, "\\.");
+  let lines = String(logText).split(/\r?\n/);
+  const start = lines.findLastIndex((l) => new RegExp(`\\bstarted ${esc}(?![\\d.])`).test(l));
+  if (start >= 0) lines = lines.slice(start);
   const failed = lines.filter((l) => l.includes(`update to ${version} failed:`)).pop();
   let reason;
-  if (failed) reason = failed.slice(failed.indexOf("failed:") + 7).trim();
-  else if (lines.some((l) => l.includes(`started ${version}`))) reason = "the installer stopped partway, so the old version was kept";
+  // Said with a full stop added (main.cjs), so PowerShell's own ending one goes.
+  if (failed) reason = failed.slice(failed.indexOf("failed:") + 7).trim().replace(/[.\s]+$/, "") || "the installer stopped with an error it didn't name, so the old version was kept";
+  else if (start >= 0) reason = "the installer stopped partway, so the old version was kept";
   else reason = "the installer never ran";
   return { ok: false, version, from: pending.from ?? current, reason };
 }

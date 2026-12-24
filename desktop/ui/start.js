@@ -15,10 +15,15 @@ function status(text, busy = true) {
 
 function showError(text) {
   status("");
+  $("lead").textContent = "Bagman couldn't open.";
   $("errorText").textContent = text;
   $("error").style.display = "block";
-  // When the database won't open and there are backups, one can be put back from here.
-  d.info().then((info) => { $("restore").hidden = !(info && info.canRestore); });
+  // When the database won't open and there are backups, one can be put back from here. Another copy already open
+  // isn't fixed by trying again: closing this window quits this copy, and the open one is kept.
+  d.info().then((info) => {
+    $("restore").hidden = !(info && info.canRestore);
+    $("retry").hidden = !!(info && info.secondCopy);
+  });
 }
 
 async function choose(fn) {

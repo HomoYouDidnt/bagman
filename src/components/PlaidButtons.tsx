@@ -255,7 +255,7 @@ export function RemoveCopy({ itemId, name, alsoRemoves }: { itemId: string; name
   }
   return confirm ? (
     <span className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="text-muted">Remove this copy of {name}? {alsoRemoves ? `The other one keeps the accounts in both. This also removes ${alsoRemoves}, which is only in this copy.` : "The other one keeps all your transactions."}</span>
+      <span className="text-muted">Remove this copy of {name}? {alsoRemoves ? `The other one keeps the accounts that are in both. This also removes ${alsoRemoves}, which only this copy has, and ${alsoRemoves.includes(",") ? "their" : "its"} transactions.` : "The other one keeps all your transactions."}</span>
       <button className="btn text-bad" onClick={remove} disabled={busy}>{busy ? "Removing..." : "Remove copy"}</button>
       <button className="text-muted hover:text-ink" onClick={() => setConfirm(false)} disabled={busy}>Cancel</button>
       {err && <span className="text-bad">{err}</span>}

@@ -462,6 +462,19 @@ function updateStatus() {
 async function applyUpdate() {
   if (!updateReady || process.platform !== "win32" || !app.isPackaged) return;
   const { manifest, zip } = updateReady;
+  // The downloaded zip must still be there and unchanged (a cleaner or antivirus may have taken it): otherwise
+  // Bagman would close and reopen for nothing. It's fetched again on the next check.
+  let sha = null;
+  try { sha = existsSync(zip) ? await updater.hashFile(zip) : null; } catch {}
+  if (sha?.toLowerCase() !== String(manifest.sha256).toLowerCase()) {
+    log(`[update] the downloaded ${manifest.version} is ${sha ? "changed" : "gone"}; not updating`);
+    updateReady = null;
+    updateError = "The downloaded update went missing, so nothing changed. Bagman will fetch it again.";
+    if (win && !win.isDestroyed()) win.webContents.send("desktop:update", updateStatus());
+    notify("Didn't update", "The downloaded update went missing, so Bagman stayed as it is and will fetch it again.");
+    buildTray();
+    return;
+  }
   try {
     await backup({ force: true });
     saveSettings(dataDir, settings);
@@ -775,7 +788,7 @@ async function backupNow() {
 
 // ---- the start page's buttons. Only the start pages (ui/*.html) may use them.
 const fromStartPage = (e) => updater.fromApp(e.senderFrame?.url, null);
-ipcMain.handle("desktop:info", (e) => (fromStartPage(e) ? { mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs), error: startError, canRestore: canRestore && !restoring, busy: restoring ? "Restoring your backup…" : null } : null));
+ipcMain.handle("desktop:info", (e) => (fromStartPage(e) ? { mode: settings?.mode ?? null, canStartFresh: !!findPostgrest(binDirs), error: startError, canRestore: canRestore && !restoring, secondCopy, busy: restoring ? "Restoring your backup…" : null } : null));
 ipcMain.handle("desktop:restore", (e) => {
   if (!fromStartPage(e)) return { error: "Not from Bagman's start page." };
   if (canRestore) chooseRestore();

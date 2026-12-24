@@ -120,7 +120,7 @@ jobs:
   update:
     needs: [build, publish]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -133,19 +133,20 @@ jobs:
         with:
           node-version: 22
 
-      - name: The release before this one
+      # From each of the three releases before this one, not just the last: a copy that skipped a release (still on an
+      # older version) updates with that older version's own installer, so each of those gets its own run.
+      - name: The three releases before this one each update themselves and end up on the new version
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
-          prev=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft | not) | select(.tag_name != \"$TAG\")][0].tag_name")
-          test -n "$prev" || { echo "No earlier release to update from"; exit 1; }
-          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$prev" --jq '.assets[] | select(.name | test("^Bagman-.*-win\\.zip$")) | .id')
-          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$RUNNER_TEMP/old.zip"
-          7z x "$RUNNER_TEMP/old.zip" -o"$RUNNER_TEMP/old" -y > /dev/null
-          echo "Updating from $prev to $TAG"
-
-      - name: It updates itself and ends up on the new version
-        env:
-          TAG: ${{ needs.build.outputs.tag }}
-        run: bash desktop/test/windows/as-normal-user.sh 1200 node desktop/test/windows/update.mjs "$RUNNER_TEMP/old" "${TAG#v}"
+          prevs=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft | not) | select(.tag_name != \"$TAG\")][0:3][].tag_name")
+          test -n "$prevs" || { echo "No earlier release to update from"; exit 1; }
+          for prev in $prevs; do
+            rm -rf "$RUNNER_TEMP/old" "$RUNNER_TEMP/old.zip"
+            asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$prev" --jq '.assets[] | select(.name | test("^Bagman-.*-win\\.zip$")) | .id')
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$RUNNER_TEMP/old.zip"
+            7z x "$RUNNER_TEMP/old.zip" -o"$RUNNER_TEMP/old" -y > /dev/null
+            echo "Updating from $prev to $TAG"
+            bash desktop/test/windows/as-normal-user.sh 1200 node desktop/test/windows/update.mjs "$RUNNER_TEMP/old" "${TAG#v}"
+          done

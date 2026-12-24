@@ -8,6 +8,13 @@ const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdir
 const { tmpdir } = require("node:os");
 const { join, basename } = require("node:path");
 
+// unlinkSync that can be told to fail, like a scanner holding the file.
+const realUnlink = fs.unlinkSync;
+let failUnlink = () => false;
+fs.unlinkSync = (p) => {
+  if (failUnlink(String(p))) throw Object.assign(new Error("EBUSY: made-up lock"), { code: "EBUSY" });
+  return realUnlink(p);
+};
 // renameSync that can be told to fail for some moves, the way a Defender or indexer lock does on Windows.
 const realRename = fs.renameSync;
 let failMove = () => false;
@@ -21,7 +28,7 @@ const { pack } = require("../lib/backup.cjs");
 
 const retry = { tries: 2, ms: 1 };
 const now = new Date("2026-12-24T15:30:00Z");
-beforeEach(() => { failMove = () => false; });
+beforeEach(() => { failMove = () => false; failUnlink = () => false; });
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 
@@ -33,7 +40,7 @@ function setup() {
   writeFileSync(join(dataDir, "db", "PG_VERSION"), "16");
   writeFileSync(join(dataDir, "db", "old-data"), "made-up old rows");
   const file = join(dataDir, "made-up-backup.json.gz");
-  writeFileSync(file, pack({ app: "bagman", format: 1, created_at: "x", tables: { "auth.users": [] } }));
+  writeFileSync(file, pack({ app: "bagman", format: 1, created_at: "x", tables: { "auth.users": [], "public.accounts": [], "public.categories": [], "public.transactions": [] } }));
   return { dataDir, file };
 }
 
@@ -174,4 +181,18 @@ test("a cut-short restore whose old folder can't come back yet isn't opened; cut
   writeFileSync(join(two.dataDir, MARKER), "{not json");
   await assert.rejects(undoCutShortRestore({ dataDir: two.dataDir, retry }), (x) => x.stage === "db");
   assert.ok(existsSync(join(two.dataDir, "db", "old-data")));
+});
+
+test("a finished restore whose marker can't be deleted isn't taken for a cut-short one at the next start", async () => {
+  const { dataDir, file } = setup();
+  const s = fakeServices(dataDir, { importFails: false });
+  failUnlink = (p) => basename(p) === MARKER;
+  const r = await restoreBackup({ file, dataDir, migrations: [], stop: s.stop, start: s.start, now, retry });
+  assert.ok(r.services);
+  failUnlink = () => false;
+  writeFileSync(join(dataDir, "db", "restored-data"), "made-up restored rows");
+  const next = await undoCutShortRestore({ dataDir, now, retry });
+  assert.equal(next, null, "nothing to undo");
+  assert.ok(existsSync(join(dataDir, "db", "restored-data")), "the restored database stays in place");
+  assert.equal(existsSync(join(dataDir, MARKER)), false, "and the leftover marker is gone");
 });

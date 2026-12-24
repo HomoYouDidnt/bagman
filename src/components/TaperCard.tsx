@@ -102,19 +102,21 @@ export function TaperCard({ view, setting, cats, today, tone, funds = [], moved 
             {saved.state === "over"
               ? <Stat label="Over your usual pace" value={money0(saved.over)} tone="text-bad" />
               : <Stat label="Saved so far this month" value={money0(saved.saved)} tone={saved.saved > 0 ? "text-good" : undefined} />}
-            <Stat label="A year at this pace" value={saved.year != null ? money0(saved.year) : saved.state === "under" ? "Too early" : money0(0)} />
+            {/* Over or on pace there's nothing saved to project: "$0" a year read as a forecast. */}
+            <Stat label="A year at this pace" value={saved.year != null ? money0(saved.year) : saved.state === "under" ? "Too early" : "None yet"} tone={saved.year == null ? "text-muted" : undefined} />
           </div>
           <p className="text-sm">{savedLine(saved, tone, money0)}</p>
           <p className="text-xs text-muted">
             Against your usual {money0(saved.baseline)} month of optional spending, day by day: {saved.days} of {saved.ofDays} days in, your usual pace is {money0(saved.pace)} and you&apos;ve spent {money0(Math.max(0, saved.spent))}.
             {saved.year == null && saved.state === "under" ? " A year shows after a week." : ""}
           </p>
+          {moved > 0 && <p className="text-xs text-muted">You&apos;ve put {money0(moved)} of this month&apos;s savings toward your funds.</p>}
           {offer > 0 && (fund ? (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className="btn" disabled={busy} onClick={putAside}>Put {money0(offer)} toward{open.length > 1 ? "" : ` ${fund.name}`}</button>
                 {open.length > 1 && (
-                  <select className="select w-auto" aria-label="Fund" disabled={busy} value={fund.id} onChange={(e) => setFundId(e.target.value)}>
+                  <select className="select w-auto max-w-full min-w-0" aria-label="Fund" disabled={busy} value={fund.id} onChange={(e) => setFundId(e.target.value)}>
                     {open.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                   </select>
                 )}

@@ -44,6 +44,10 @@ test("the start page offers a restore when the database won't start, and shows e
   assert.match(page, /\$\("restore"\)\.hidden = !\(info && info\.canRestore\)/);
   assert.match(page, /if \(info\.error\) showError\(info\.error\)/);
   assert.match(readFileSync(join(__dirname, "..", "ui", "start.html"), "utf8"), /<button id="restore" hidden>Restore a backup…<\/button>/);
+  // An error doesn't sit under "Opening your money…", and another copy already open gets no Try again that can't work.
+  assert.match(page, /function showError[\s\S]*\$\("lead"\)\.textContent = "Bagman couldn't open\."/);
+  assert.match(page, /\$\("retry"\)\.hidden = !!\(info && info\.secondCopy\)/);
+  assert.match(main, /ipcMain\.handle\("desktop:info".*canRestore: canRestore && !restoring, secondCopy/);
 });
 
 test("a keys file that can't be read is shown in a window, never thrown before one", () => {
@@ -114,4 +118,12 @@ test("a restore whose old database folder can't come back shows where the data i
 
 test("a second backup on one day is labelled with its time in the restore list", () => {
   assert.match(fn("backupLabel"), /b\.kind === "daily" && b\.time \?/);
+});
+
+test("updating re-checks the downloaded zip first: gone or changed, Bagman stays open and fetches it again", () => {
+  const body = main.slice(main.indexOf("async function applyUpdate()"), main.indexOf("// Runs a PowerShell file"));
+  const check = body.indexOf("await updater.hashFile(zip)");
+  assert.ok(check > 0, "the zip is hashed again before updating");
+  assert.ok(check < body.indexOf("await backup({ force: true })") && check < body.indexOf("await quit()"), "before the backup and before closing");
+  assert.match(body, /updateReady = null;/);
 });

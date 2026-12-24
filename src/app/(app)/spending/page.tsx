@@ -175,6 +175,9 @@ export default async function Spending({ searchParams }: { searchParams: Promise
   const cats = [...byCat.values()].filter((c) => c.v > 0).sort((a, b) => b.v - a.v);
 
   const largest = [...spend].sort((a, b) => b.amount - a.amount).slice(0, 3);
+  // A purchase's share of what was bought this month, refunds left out: against spending after refunds, a purchase
+  // that was returned could read as more than 100%.
+  const bought = spend.reduce((s, t) => s + (t.amount > 0 ? t.amount : 0), 0);
   const freq = new Map<string, { n: number; v: number; t: Txn }>();
   for (const t of spend) {
     const k = `${displayName(t)}|${t.currency ?? ""}`; // one row per merchant and currency: never add currencies together
@@ -334,7 +337,7 @@ export default async function Spending({ searchParams }: { searchParams: Promise
                     <Merchant name={displayName(t)} logo={t.logo_url} color={t.category?.color} icon={t.category?.icon} />
                     <div className="flex-1 min-w-0">
                       <div className="truncate">{displayName(t)}</div>
-                      <div className="text-xs text-muted">{Math.round((t.amount / total) * 100)}% of spend</div>
+                      <div className="text-xs text-muted">{bought > 0 ? Math.round((t.amount / bought) * 100) : 0}% of what you bought</div>
                     </div>
                     <span className="tabular font-medium">{money(t.amount, t.currency)}</span>
                   </div>

@@ -638,7 +638,7 @@ function SwitchMode({ to, canWrite, writeNote, testItems, onCancel, onSwitched }
 
 // folder: where Bagman's code is, when it runs from it (npm run dev). Empty in the desktop app, which runs a built copy.
 function ImproveCard({ folder }: { folder: string }) {
-  const line = "block font-mono text-[13px] rounded-lg border border-line px-3 py-2 break-all";
+  const line = "block font-mono text-[13px] rounded-lg border border-line px-3 py-2 break-words"; // breaks at spaces, not mid-word
   if (!folder) return (
     <Card title="Change anything" what="Claude Code, Codex or opencode can make the change. The repo's CLAUDE.md tells them Bagman's privacy rules.">
       <ol className="space-y-3 text-sm list-decimal pl-5">

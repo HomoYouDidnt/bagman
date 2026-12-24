@@ -9,8 +9,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     <main className="min-h-screen grid place-items-center px-4 bg-canvas">
       <div className="card w-full max-w-sm p-8 space-y-4">
         <Logo />
-        <p className="text-sm">Bagman signs you in by itself. Close Bagman and open it again.</p>
-        {error && <p className="text-sm text-red-600" role="alert">It couldn&apos;t this time: {error.slice(0, 300)}</p>}
+        {/* Closing the window only hides Bagman in the tray, so it has to be quit to sign in again. */}
+        <p className="text-sm">Bagman signs you in by itself, but it didn&apos;t this time. Quit Bagman from the tray, then open it again.</p>
+        {error && <p className="text-sm text-bad" role="alert">What went wrong: {error.slice(0, 300).replace(/[.\s]*$/, ".")}</p>}
         {devLogin && (
           // POST from this page only, so another site can't sign a visitor in (auth/dev checks the origin).
           <form method="post" action="/auth/dev">

@@ -56,7 +56,7 @@ assert.ok(!pkg.scripts.app && !pkg.scripts.migrate, "the Docker-era start or mig
 // 7. The app's old name is gone, outside the few places that read settings and backups saved under it, and the
 // licence (MIT asks that the original notice stay). Whole words only: brokerage and broken are fine.
 const OLD_NAME = new RegExp(["\\b", "br", "oke", "(?!rage|n|r)"].join(""), "i");
-const LEGACY_OK = new Set(["README.md", "desktop/lib/backup.cjs", "desktop/lib/legacy-names.cjs", "src/lib/saved-local.ts", "supabase/migrations/0036_bagman_names.sql"]);
+const LEGACY_OK = new Set(["README.md", "desktop/test/fixtures/backup-0.4.9.cjs", "desktop/lib/backup.cjs", "desktop/lib/legacy-names.cjs", "src/lib/saved-local.ts", "supabase/migrations/0036_bagman_names.sql"]);
 const everyFile: string[] = [];
 const walkAll = (d: string) => {
   for (const name of readdirSync(d)) {
