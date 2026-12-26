@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, newQuietAlerts, quietAlertText, quietLine, offGap, offNote } = require("../lib/tick.cjs");
+const { callTick, newReminders, reminderText, leftLine, money, syncNote, newLinkAlerts, linkAlertText, newBigAlerts, bigAlertText, newSigninAlerts, signinAlertText, newQuietAlerts, quietAlertText, quietLine, offGap, offNote } = require("../lib/tick.cjs");
 
 const result = {
   today: "2026-12-09",
@@ -212,4 +212,19 @@ test("a quiet bank's notification and tray line say what to do", () => {
   assert.equal(quietLine(a), "Everyday Checking ··1234 at Sample Bank: nothing new for 11 business days");
   assert.equal(quietLine(i), "Third Sample stopped syncing");
   assert.ok(quietLine({ ...a, account: "x".repeat(120) }).length <= 90);
+});
+
+test("the timed tick never asks the banks; only a press of the tray's Sync does", async () => {
+  const sent = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (sent.push(JSON.parse(init.body)), { ok: true, json: async () => ({}) });
+  try {
+    await callTick({ siteUrl: "http://127.0.0.1:1", key: "k", tz: "UTC" });
+    await callTick({ siteUrl: "http://127.0.0.1:1", key: "k", tz: "UTC", sync: true, refresh: false });
+    await callTick({ siteUrl: "http://127.0.0.1:1", key: "k", tz: "UTC", sync: false, refresh: true }); // no sync, no ask
+    await callTick({ siteUrl: "http://127.0.0.1:1", key: "k", tz: "UTC", sync: true, refresh: true });
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.deepEqual(sent.map((b) => b.refresh ?? false), [false, false, false, true]);
 });

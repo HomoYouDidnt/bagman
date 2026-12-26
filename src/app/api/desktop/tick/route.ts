@@ -10,6 +10,7 @@ import { loadLeft } from "@/lib/left-this-month-load";
 import { linkHealth, needsUser } from "@/lib/link-health";
 import { loadQuiet } from "@/lib/quiet-bank-load";
 import { loadSignins } from "@/lib/signin-health-load";
+import { runningSync, startSync } from "@/lib/refresh-job";
 import { syncAllForUser } from "@/lib/sync-user";
 
 // The desktop app's background work, while its window is closed: sync the banks, then say what's due tomorrow and
@@ -18,7 +19,7 @@ import { syncAllForUser } from "@/lib/sync-user";
 export async function POST(request: Request) {
   if (!desktopOn()) return new NextResponse("Not found", { status: 404 });
   if (!keyOk(request.headers.get("x-bagman-desktop-key"))) return new NextResponse("Forbidden", { status: 403 });
-  const body = (await request.json().catch(() => ({}))) as { sync?: boolean; tz?: string };
+  const body = (await request.json().catch(() => ({}))) as { sync?: boolean; tz?: string; refresh?: boolean };
   const me = await desktopClient();
   if (!me) return NextResponse.json({ error: "No one is signed up yet" }, { status: 409 });
   const { supabase, user } = me;
@@ -26,7 +27,13 @@ export async function POST(request: Request) {
   const today = dayIn(body.tz).toISOString().slice(0, 10);
   let synced: { added: number; errors: number } | null = null;
   if (body.sync !== false) {
-    const results = await syncAllForUser(user.id, today);
+    // The background sync never asks the banks (Plaid checks them 1 to 4 times a day itself, and on a paid plan each
+    // ask is billed). Only the tray's "Sync banks now", a person pressing it, sends refresh, and it's Sync now's own
+    // run (src/lib/refresh-job.ts). A Sync now already running is joined, not run twice.
+    const running = runningSync(user.id);
+    const results = body.refresh === true ? (await startSync(user, today).job.promise).results
+      : running ? (await running.promise.catch(() => null))?.results ?? await syncAllForUser(user.id, today)
+      : await syncAllForUser(user.id, today);
     synced = { added: results.reduce((s, r) => s + r.added, 0), errors: results.filter((r) => r.error).length };
   }
 

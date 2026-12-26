@@ -67,6 +67,14 @@ test("the release fixtures match git history, when the checkout has it", (t) => 
 const cents = (s) => Math.round(Number(s) * 100);
 const key = (r) => `${r.month ?? r.day} ${r.category_id ?? "-"}`;
 
+// A newer migration may add a column (0055: plaid_items.refresh_asked_at): each row is compared on the columns it had
+// before, in their order, which must all still be there with the same values.
+function asBefore(rows, before) {
+  if (!before.length) return rows;
+  const cols = Object.keys(JSON.parse(before[0]));
+  return rows.map((r) => { const o = JSON.parse(r); return JSON.stringify(Object.fromEntries(cols.map((c) => [c, c in o ? o[c] : "(column gone)"]))); });
+}
+
 // before → after, every way the pages read it. Refunds (seed's list) are the one documented change.
 function assertSameMoney(was, now, refunds) {
   // Every table that was there still holds exactly its rows; the newer migrations only add.
@@ -74,7 +82,7 @@ function assertSameMoney(was, now, refunds) {
     assert.ok(t in now.counts, `${t} still exists`);
     if (t === "public.schema_migrations") continue;
     assert.equal(now.counts[t], n, `${t}: ${n} rows before, ${now.counts[t]} after`);
-    if (was.rows[t] && now.rows[t]) assert.deepEqual(now.rows[t], was.rows[t], `${t}: the same rows, byte for byte`);
+    if (was.rows[t] && now.rows[t]) assert.deepEqual(asBefore(now.rows[t], was.rows[t]), asBefore(was.rows[t], was.rows[t]), `${t}: the same rows, byte for byte`);
   }
   assert.ok(now.counts["public.transactions"] >= 300 && now.counts["public.accounts"] === 6);
   assert.deepEqual(now.txn_totals, was.txn_totals, "Transactions page totals (every filter) unchanged: they already netted refunds");

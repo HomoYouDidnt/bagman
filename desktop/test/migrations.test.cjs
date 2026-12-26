@@ -465,3 +465,32 @@ test("0054: with partner sharing gone, another user sees none of the first user'
     c.release();
   }
 });
+
+test("0055: Sync now's ask record is the server's alone; a signed-in person reads their own link's status, not it", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000551";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'asks55@bagman.test')", [u]);
+  await q("insert into public.plaid_items (user_id, plaid_item_id, access_token, institution_name, refresh_asked_at, refresh_blocked, refresh_blocked_at, refresh_blocked_keys) values ($1, 'mig-0055', 'access-sandbox-mig', 'Sample Bank', now(), 'keys', now(), 'tag')", [u]);
+  await assert.rejects(q("update public.plaid_items set refresh_blocked = 'maybe' where plaid_item_id = 'mig-0055'"), /plaid_items_refresh_blocked/);
+  const c = await db.pool.connect();
+  const as = async (sql) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: u, role: "authenticated" })]);
+      return (await c.query(sql)).rows;
+    } catch (e) {
+      if (e.code === "42501") return "refused";
+      throw e;
+    } finally {
+      await c.query("rollback");
+    }
+  };
+  try {
+    assert.deepEqual(await as("select institution_name, status from public.plaid_items"), [{ institution_name: "Sample Bank", status: "ok" }]);
+    for (const col of ["refresh_asked_at", "refresh_blocked", "refresh_blocked_at", "refresh_blocked_keys"]) assert.equal(await as(`select ${col} from public.plaid_items`), "refused", col);
+  } finally {
+    c.release();
+    await q("delete from auth.users where id = $1", [u]);
+  }
+});

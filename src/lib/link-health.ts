@@ -18,7 +18,7 @@ export type LinkRow = {
 // stale: says it's fine but hasn't synced in days. broken: anything else; the message is the bank's own.
 export type LinkIssue = { id: string; name: string; kind: "signin" | "expiring" | "waiting" | "stale" | "broken"; text: string; fix: boolean };
 
-const SIGN_IN = new Set([
+export const SIGN_IN = new Set([
   "ITEM_LOGIN_REQUIRED", "INVALID_CREDENTIALS", "INVALID_MFA", "INVALID_UPDATED_USERNAME", "ITEM_LOCKED", "USER_SETUP_REQUIRED",
   "ACCESS_NOT_GRANTED", "NO_ACCOUNTS", "PENDING_EXPIRATION", "PENDING_DISCONNECT", "USER_PERMISSION_REVOKED", "MFA_NOT_SUPPORTED",
 ]);

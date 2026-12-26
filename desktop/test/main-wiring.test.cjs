@@ -127,3 +127,11 @@ test("updating re-checks the downloaded zip first: gone or changed, Bagman stays
   assert.ok(check < body.indexOf("await backup({ force: true })") && check < body.indexOf("await quit()"), "before the backup and before closing");
   assert.match(body, /updateReady = null;/);
 });
+
+test("only the tray's Sync banks now asks the banks; the timed sync and the start never do", () => {
+  assert.match(fn("tick"), /callTick\(\{ siteUrl: services\.siteUrl, key: services\.desktopKey, tz, sync, refresh: manual \}\)/);
+  assert.match(fn("scheduleTicks"), /await tick\(\{ sync: true \}\);/, "the timed tick isn't manual");
+  const manual = [...main.matchAll(/tick\(\{[^}]*manual: true[^}]*\}\)/g)].map((m) => m[0]);
+  assert.deepEqual(manual, ["tick({ sync: true, manual: true })"], "one place presses it: the tray item");
+  assert.match(main, /label: tickRunning \? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: \(\) => tick\(\{ sync: true, manual: true \}\)/);
+});

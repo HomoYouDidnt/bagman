@@ -190,32 +190,74 @@ export function useLinkCount() {
   return count;
 }
 
+type SyncJob = { id: string; phase: "asking" | "syncing" | "done"; done: boolean; report: { headline: string; lines: string[] } | null; error?: string };
+const SYNC_CEILING_MS = 150_000; // the server stops waiting on banks at 60 s; past this the button lets go anyway
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Sync now: asks each bank for anything new (when that's on in Settings > Banks), waits for their answers, then syncs.
+// It starts the run and reads its progress (api/plaid/refresh), so a slow bank or a dropped request never leaves the
+// button stuck: it always ends with a word, and a line per bank that was asked.
 export function SyncButton({ subtle = false }: { subtle?: boolean }) {
   const router = useRouter();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "asking" | "syncing">("");
   const [result, setResult] = useState("");
+  const [lines, setLines] = useState<string[]>([]);
   useEffect(() => {
     if (!result) return;
     const t = setTimeout(() => setResult(""), 4000);
     return () => clearTimeout(t);
   }, [result]);
+  async function sync() {
+    setBusy("syncing");
+    setLines([]);
+    setResult("");
+    const end = Date.now() + SYNC_CEILING_MS;
+    try {
+      const res = await fetch("/api/plaid/refresh", { method: "POST", signal: AbortSignal.timeout(20_000) });
+      let job = (await res.json().catch(() => ({}))) as SyncJob;
+      if (!res.ok) throw new Error(job.error ?? "Sync failed. Try again in a moment.");
+      for (let misses = 0; !job.done; ) {
+        setBusy(job.phase === "asking" ? "asking" : "syncing");
+        if (Date.now() > end) {
+          setResult("Still syncing");
+          setLines(["Still working in the background. New charges show up here when it's done."]);
+          return;
+        }
+        await wait(1500);
+        try {
+          const r = await fetch(`/api/plaid/refresh?id=${encodeURIComponent(job.id)}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+          const next = (await r.json().catch(() => ({}))) as SyncJob;
+          if (r.status === 404) throw new Error(next.error ?? "Sync failed. Try again in a moment.");
+          if (!r.ok) throw new TypeError("status");
+          job = next;
+          misses = 0;
+        } catch (e) {
+          if (!(e instanceof TypeError) && !(e instanceof DOMException)) throw e;
+          if (++misses >= 4) throw new TypeError("gone"); // Bagman stopped answering
+        }
+      }
+      setResult(job.report?.headline ?? "Up to date");
+      setLines(job.report?.lines ?? []);
+    } catch (e) {
+      setResult("Sync failed");
+      setLines([e instanceof TypeError || e instanceof DOMException ? FAILED : e instanceof Error ? e.message : FAILED]);
+    } finally {
+      setBusy("");
+      router.refresh();
+    }
+  }
   return (
-    <button
-      className={subtle ? "text-xs underline underline-offset-2 hover:opacity-70" : "btn"}
-      disabled={busy}
-      aria-live="polite"
-      onClick={async () => {
-        setBusy(true);
-        const res = await fetch("/api/plaid/sync", { method: "POST" });
-        const body = await res.json().catch(() => ({}));
-        const added = (body.results ?? []).reduce((s: number, r: { added: number }) => s + r.added, 0);
-        setResult(!res.ok ? "Sync failed" : added ? `${added} new` : "Up to date");
-        setBusy(false);
-        router.refresh();
-      }}
-    >
-      {busy ? "Syncing..." : result || "Sync now"}
-    </button>
+    <span className={`relative inline-flex flex-col ${subtle ? "items-end" : "items-start"}`}>
+      <button className={subtle ? "text-xs underline underline-offset-2 hover:opacity-70" : "btn"} disabled={!!busy} aria-live="polite" onClick={sync}>
+        {busy === "asking" ? "Asking your banks for anything new…" : busy ? "Syncing..." : result || "Sync now"}
+      </button>
+      {!busy && lines.length > 0 && (
+        <span role="status" className={`absolute ${subtle ? "right-0" : "left-0"} top-full mt-2 z-20 w-80 max-w-[calc(100vw-32px)] card p-3 text-xs text-left space-y-1 shadow-[var(--shadow-card)]`}>
+          {lines.map((l) => <span key={l} className="block">{l}</span>)}
+          <button type="button" className="text-muted hover:text-ink underline underline-offset-2" onClick={() => setLines([])}>Close</button>
+        </span>
+      )}
+    </span>
   );
 }
 

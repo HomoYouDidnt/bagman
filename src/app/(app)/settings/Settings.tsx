@@ -47,7 +47,7 @@ const groupOf = (s: Section): Group => PLACE[s.id] ?? (/bank/i.test(`${s.title} 
 const SERVER: Group[] = ["banks", "database", "advanced"];
 const attention = (s: Section) => s.status === "error" || (s.status === "todo" && s.kind !== "more");
 
-export function Settings({ signedIn, local, folder, email, profile, mode, testItems, message, aiMode, initialGroup, hidden = false }: { hidden?: boolean; signedIn: boolean; local: boolean; folder: string; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
+export function Settings({ signedIn, local, folder, email, profile, mode, testItems, message, aiMode, initialGroup, hidden = false, askBanks = true }: { askBanks?: boolean; hidden?: boolean; signedIn: boolean; local: boolean; folder: string; email: string; profile: Profile; mode: Mode; testItems: { id: string; name: string }[]; message?: string; aiMode: AiMode; initialGroup?: string }) {
   const [group, setGroup] = useState<Group>(NAV.some((n) => n.id === initialGroup) ? (initialGroup as Group) : "profile");
   const [data, setData] = useState<SetupStatus | null>(null);
   const [failed, setFailed] = useState(false);
@@ -157,6 +157,7 @@ export function Settings({ signedIn, local, folder, email, profile, mode, testIt
             </Card>
           </div>
         )}
+        {group === "banks" && <AskBanksCard initial={askBanks} />}
         {group === "banks" && local && (
           <Card title="Affirm from Gmail" what="Reads Affirm's emails in your Gmail (read-only) and keeps your Affirm plans and what's left on each up to date.">
             <GmailReader />
@@ -290,6 +291,36 @@ function ModelCard() {
 }
 
 // "AI and your data": Off, Summary only (default) or On this Mac only. Saved to the user's metadata as ai_mode.
+// Sync now asks each bank for anything new first (Plaid's /transactions/refresh, src/lib/refresh.ts). Off: Sync now
+// gets only what Plaid already has. Saved in user_metadata.askBanks; the server reads it (refresh-job.ts).
+function AskBanksCard({ initial }: { initial: boolean }) {
+  const [on, setOn] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  async function flip() {
+    setBusy(true);
+    setMsg("");
+    const { error } = await updateMeta(createClient(), { data: { askBanks: !on } });
+    setBusy(false);
+    if (error) return setMsg("Couldn't save that. Try again.");
+    setOn(!on);
+    setMsg("Saved.");
+  }
+  return (
+    <Card title="Sync now" what="Plaid checks each bank 1 to 4 times a day. Sync now can also ask your banks for anything newer right away.">
+      <div className="flex items-start justify-between gap-4">
+        <div className="space-y-1 text-sm">
+          <p>Ask banks for new charges when I press Sync now</p>
+          <p className="text-muted">On paid Plaid plans each ask is billed.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={on} aria-label="Ask banks for new charges when I press Sync now" disabled={busy} onClick={flip}
+          className={`shrink-0 rounded-full border px-3 py-1 text-sm ${on ? "border-ink font-medium" : "border-line text-muted hover:text-ink"}`}>{on ? "On" : "Off"}</button>
+      </div>
+      {msg && <p role="status" className="text-sm text-muted">{msg}</p>}
+    </Card>
+  );
+}
+
 function AiDataCard({ initial }: { initial: AiMode }) {
   const router = useRouter();
   const [mode, setMode] = useState(initial);

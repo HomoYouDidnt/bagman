@@ -10,12 +10,13 @@ const { join } = require("node:path");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { startServices, GATEWAY_PORT, PLACEHOLDER_KEY } = require("../lib/services.cjs");
 const { findPostgrest } = require("../lib/postgrest.cjs");
+const { holdGateway } = require("./fixtures/gateway-lock.cjs");
 
 const appDir = join(__dirname, "..", "app-server");
 const binDir = process.env.BAGMAN_TEST_POSTGREST;
 const ready = existsSync(join(appDir, "server.js")) && !!binDir && !!findPostgrest([binDir]);
 const GW = `http://127.0.0.1:${GATEWAY_PORT}`;
-let dir, svc, jar, token, userId, vaultKey;
+let dir, svc, jar, token, userId, vaultKey, release;
 const logs = [];
 
 const rest = (path, { key = PLACEHOLDER_KEY, bearer, ...init } = {}) =>
@@ -36,6 +37,7 @@ before(async () => {
   chmodSync(dir, 0o777);
   const secrets = { jwtSecret: randomBytes(48).toString("base64url"), dbPassword: randomBytes(24).toString("base64url"), authenticatorPassword: randomBytes(24).toString("base64url"), vaultKey: randomBytes(32).toString("base64url") };
   vaultKey = secrets.vaultKey;
+  release = await holdGateway(); // refresh-e2e.test.cjs runs the stack on the same port
   svc = await startServices({ dataDir: dir, appDir, binDirs: [binDir], settings: { mode: "embedded" }, secrets, log: (m) => logs.push(m) });
   // A person who has finished Bagman's first-run questions, so the pages open instead of the welcome steps.
   const made = await fetch(`${GW}/auth/v1/admin/users`, {
@@ -48,6 +50,7 @@ before(async () => {
 });
 after(async () => {
   await svc?.stop();
+  release?.();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 

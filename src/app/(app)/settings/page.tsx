@@ -28,6 +28,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       mode={mode}
       initialGroup={group}
       hidden={(await cookies()).get("hide_amounts")?.value === "1"}
+      askBanks={user?.user_metadata?.askBanks !== false}
       testItems={(testItems ?? []).map((i) => ({ id: i.id as string, name: (i.institution_name as string | null) ?? "Test bank" }))}
     />
   );

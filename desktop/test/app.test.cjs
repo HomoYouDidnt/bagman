@@ -13,12 +13,13 @@ const { createGateway } = require("../lib/gateway.cjs");
 const { startNext, waitHttp } = require("../lib/next-server.cjs");
 const { GATEWAY_PORT, PLACEHOLDER_KEY } = require("../lib/services.cjs");
 const jwt = require("../lib/jwt.cjs");
+const { holdGateway } = require("./fixtures/gateway-lock.cjs");
 
 const appDir = join(__dirname, "..", "app-server");
 const built = existsSync(join(appDir, "server.js"));
 const SECRET = "app-test-secret-" + "y".repeat(40);
 const KEY = "k".repeat(43);
-let dir, db, gw, child, stub, site, logs = [];
+let dir, db, gw, child, stub, site, release, logs = [];
 
 before(async () => {
   if (!built) return;
@@ -30,6 +31,7 @@ before(async () => {
   await new Promise((r) => stub.listen(54397, "127.0.0.1", r));
   site = "http://127.0.0.1:3299";
   const anonKey = jwt.apiKey("anon", SECRET), serviceKey = jwt.apiKey("service_role", SECRET);
+  release = await holdGateway(); // the other files that run the built server want this port too
   gw = createGateway({ port: GATEWAY_PORT, origins: () => [site], placeholder: PLACEHOLDER_KEY, anonKey, serviceKey, auth: createAuth({ pool: db.pool, secret: SECRET, siteUrl: site }), rest: "http://127.0.0.1:54397" });
   await gw.listen();
   child = startNext({
@@ -44,6 +46,7 @@ after(async () => {
   await gw?.close();
   await new Promise((r) => (stub ? stub.close(r) : r()));
   await db?.stop();
+  release?.();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 

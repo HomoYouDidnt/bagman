@@ -5,11 +5,13 @@ const money = (n) => {
   return `${v < 0 ? "-" : ""}$${s}`;
 };
 
-async function callTick({ siteUrl, key, tz, sync = true, timeoutMs = 180000 }) {
+// refresh: ask the banks for anything new first (Plaid's /transactions/refresh), only when a person pressed Sync in the
+// tray. The timed background sync never asks: Plaid checks each bank 1 to 4 times a day itself, and asks are billed.
+async function callTick({ siteUrl, key, tz, sync = true, refresh = false, timeoutMs = 180000 }) {
   const r = await fetch(`${siteUrl}/api/desktop/tick`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-bagman-desktop-key": key },
-    body: JSON.stringify({ sync, tz }),
+    body: JSON.stringify(refresh && sync ? { sync, tz, refresh: true } : { sync, tz }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!r.ok) throw new Error(`tick ${r.status}`);

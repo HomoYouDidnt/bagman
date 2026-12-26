@@ -302,7 +302,7 @@ async function tick({ sync = true, manual = false } = {}) {
   tickRunning = true;
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const r = await callTick({ siteUrl: services.siteUrl, key: services.desktopKey, tz, sync });
+    const r = await callTick({ siteUrl: services.siteUrl, key: services.desktopKey, tz, sync, refresh: manual });
     settings.lastTick = new Date().toISOString();
     lastLeft = leftLine(r.left);
     lastSyncNote = syncNote(r);

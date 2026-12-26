@@ -178,7 +178,7 @@ export const ACTIONS: ActionDef[] = [
     args: z.object({}).strict(), describe: () => "Open Accounts to link a bank. You sign in to your bank yourself." }),
   def({ id: "bank.unlink", title: "Unlink a bank", tier: "typed", ai: "open", page: "/accounts", ui: ["POST /api/plaid/remove"],
     args: z.object({}).strict(), describe: () => "Open Accounts, where you unlink it yourself." }),
-  def({ id: "bank.sync", title: "Sync your banks now", tier: "tap", ai: "open", page: "/accounts", ui: ["POST /api/plaid/sync", "POST /api/recurring/find"],
+  def({ id: "bank.sync", title: "Sync your banks now", tier: "tap", ai: "open", page: "/accounts", ui: ["POST /api/plaid/sync", "POST /api/plaid/refresh", "POST /api/recurring/find"],
     args: z.object({}).strict(), describe: () => "Open Accounts to sync now." }),
   def({ id: "keys.set", title: "Change Plaid keys or setup", tier: "typed", ai: "open", page: "/settings", ui: ["POST /api/setup/plaid-keys", "POST /api/setup/env"],
     args: z.object({}).strict(), describe: () => "Open Settings. Keys are typed by you; Ask Bagman never sees them." }),
