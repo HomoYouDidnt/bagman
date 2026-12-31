@@ -78,6 +78,8 @@ await waitFor(/\[desktop\] running in embedded mode at /, 4 * 60000, `${want} to
 if (versionHere() !== want) fail(`The app folder holds ${versionHere()}, not ${want}`);
 const after = readLog().slice(mark);
 if (/not properly shut down|automatic recovery in progress/i.test(after)) fail(`${from} didn't stop Postgres cleanly before updating`);
+// Every database update between the two versions ran (0.5.3 to 0.5.5 skips 0.5.4 but must still get its migrations).
+if (/the database update failed|no word from the database update/.test(after)) fail(`${want}'s database updates didn't all run after ${from}: ${after.match(/the database update failed[^\n]*|no word from the database update[^\n]*/)[0]}`);
 say(`now on ${want} (was ${from}); Postgres came back without recovery`);
 
 // Close the updated copy and its database; the runner is thrown away after this.
