@@ -15,6 +15,7 @@ if (process.platform !== "win32") throw new Error("This check runs on Windows.")
 if (!existsSync(exe) || !/^\d+\.\d+\.\d+$/.test(want ?? "")) throw new Error("Usage: update.mjs <folder with Bagman.exe> <new version>");
 const versionHere = () => JSON.parse(readFileSync(join(appDir, "resources", "app", "package.json"), "utf8")).version;
 const from = versionHere();
+const newer2 = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 if (from === want) throw new Error(`The folder already holds ${want}`);
 
 const data = mkdtempSync(join(tmpdir(), "bagman-update-"));
@@ -81,6 +82,22 @@ if (/not properly shut down|automatic recovery in progress/i.test(after)) fail(`
 // Every database update between the two versions ran (0.5.3 to 0.5.5 skips 0.5.4 but must still get its migrations).
 if (/the database update failed|no word from the database update/.test(after)) fail(`${want}'s database updates didn't all run after ${from}: ${after.match(/the database update failed[^\n]*|no word from the database update[^\n]*/)[0]}`);
 say(`now on ${want} (was ${from}); Postgres came back without recovery`);
+
+// The update script ends once the new version has started; the new version must not be tied to its console. 0.5.5 and
+// older opened Bagman into that console (Dec 31, 2026: the window stayed, and closing it closed Bagman); a version from
+// 0.5.6 on starts itself again without it when an older script opens it.
+const upd = readFileSync(join(data, "logs", "update.log"), "utf8");
+const installer = Number([...upd.matchAll(/installer pid (\d+)/g)].pop()?.[1]);
+const ps1 = (cmd) => execFileSync("powershell.exe", ["-NoProfile", "-Command", cmd], { encoding: "utf8", windowsHide: true }).trim();
+if (installer) {
+  for (let i = 0; i < 240 && ps1(`[bool](Get-Process -Id ${installer} -ErrorAction SilentlyContinue)`) === "True"; i++) await wait(1000);
+  await wait(8000);
+  const hosts = ps1(`@(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq ${installer} -and ($_.Name -eq 'conhost.exe' -or $_.Name -eq 'OpenConsole.exe') }).Count`);
+  const running = ps1(`@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'Bagman.exe' -and $_.CommandLine -notmatch '--type=' }).Count`);
+  if (running === "0") fail(`${want} should still be running after the update script ended`);
+  if (newer2(want, "0.5.5") && hosts !== "0") fail(`${want} still holds the update script's console (${hosts} console host(s) alive): closing that window would close Bagman`);
+  say(`the update script ended; ${want} runs on${hosts === "0" ? " with no console" : ` (tied to its console: ${hosts}, expected before 0.5.6)`}`);
+} else fail("the update log should name the installer's process");
 
 // Close the updated copy and its database; the runner is thrown away after this.
 for (const image of ["Bagman.exe", "postgres.exe", "postgrest.exe"]) {

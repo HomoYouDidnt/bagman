@@ -22,7 +22,17 @@ app.setAppUserModelId(APP_ID); // Windows shows notifications under this name
 const earlyLog = [];
 if (process.env.BAGMAN_DESKTOP_DATA) app.setPath("userData", process.env.BAGMAN_DESKTOP_DATA);
 else app.setPath("userData", join(app.getPath("appData"), "Bagman"));
-if (!app.requestSingleInstanceLock()) app.exit(0);
+// Opened by an update script from 0.5.5 or earlier, Electron joined that script's console: its window stayed up after
+// the update, Electron's warnings printed in it, and closing it closed Bagman. Then this start leaves at once and
+// Bagman starts again on its own, with no console (app.relaunch waits for this one to exit). Newer scripts open
+// Bagman with ELECTRON_NO_ATTACH_CONSOLE set, so this never happens for them.
+const onConsole = process.platform === "win32" && app.isPackaged && !process.env.ELECTRON_NO_ATTACH_CONSOLE && !!(process.stdout?.isTTY || process.stderr?.isTTY);
+if (onConsole) {
+  process.env.ELECTRON_NO_ATTACH_CONSOLE = "1";
+  app.relaunch();
+  app.exit(0);
+}
+if (!onConsole && !app.requestSingleInstanceLock()) app.exit(0);
 const dataDir = app.getPath("userData");
 const logDir = join(dataDir, "logs");
 const appDir = app.isPackaged ? join(process.resourcesPath, "app-server") : join(__dirname, "app-server");
@@ -69,10 +79,12 @@ function log(line) {
 }
 for (const line of earlyLog.splice(0)) log(line);
 
-const crypt = () => ({
-  available: safeStorage.isEncryptionAvailable(),
-  encrypt: (t) => safeStorage.encryptString(t),
-  decrypt: (b) => safeStorage.decryptString(b),
+// The keys file's lock (Electron safeStorage, Windows DPAPI). The async calls replace the deprecated ones; Electron
+// documents that they read what encryptString wrote, and the Windows checks prove it on a real older keys file.
+const crypt = async () => ({
+  available: await safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (t) => safeStorage.encryptStringAsync(t),
+  decrypt: async (b) => (await safeStorage.decryptStringAsync(b)).result,
 });
 
 function say(text) {
@@ -194,10 +206,15 @@ function guardPopup(wc) {
 
 // ---- starting and stopping
 // The keys file, read once. If it can't be read, Bagman shows why instead of starting (and makes no new keys).
+let keysReading = null; // one read at a time: two first starts at once would each make new keys
 function readKeys() {
-  if (secrets) return true;
+  if (secrets) return Promise.resolve(true);
+  keysReading ??= readKeysOnce().finally(() => { keysReading = null; });
+  return keysReading;
+}
+async function readKeysOnce() {
   try {
-    secrets = loadSecrets(dataDir, crypt());
+    secrets = await loadSecrets(dataDir, await crypt());
     return true;
   } catch (e) {
     log(`[desktop] couldn't read the keys file (${e?.code ?? "unknown"})`); // never what's in it
@@ -217,7 +234,7 @@ const startServicesNow = (opts = {}) => startServices({ dataDir, appDir, binDirs
 
 async function start() {
   if (!settings.mode) return; // the start page asks first
-  if (!readKeys()) return;
+  if (!(await readKeys())) return;
   say("Starting…");
   startError = null;
   canRestore = false;
@@ -498,7 +515,9 @@ async function applyUpdate() {
   const launcher = join(dir, "launch-update.ps1");
   // With a byte-order mark, Windows PowerShell reads the scripts as UTF-8, so a name like José in a path survives.
   writeFileSync(script, "\ufeff" + updater.applyScript({ appDir: require("node:path").dirname(process.execPath), zip, sha256: manifest.sha256, version: v, pid: process.pid, logFile, dataDir: process.env.BAGMAN_DESKTOP_DATA || null, marker: updater.markerFile(dataDir, v) }), "utf8");
-  writeFileSync(launcher, "\ufeff" + updater.launchScript({ applyFile: script }), "utf8");
+  const hidden = join(dir, "launch-update.vbs");
+  writeFileSync(hidden, "\ufeff" + updater.hiddenScript({ applyFile: script }), "utf16le"); // UTF-16 with its mark: wscript reads any name in the path
+  writeFileSync(launcher, "\ufeff" + updater.launchScript({ applyFile: script, hiddenFile: hidden }), "utf8");
   let from = 0;
   try { from = statSync(logFile).size; } catch {}
   log(`[update] starting the installer for ${v}`);
@@ -679,7 +698,7 @@ async function doRestore(file, label) {
         pool: services?.pool ?? null,
         stop,
         start: async ({ migrateOnly }) => {
-          if (!readKeys()) throw new Error(startError);
+          if (!(await readKeys())) throw new Error(startError);
           restoreServices = await startServicesNow({ migrateOnly });
           return restoreServices;
         },
@@ -876,6 +895,7 @@ app.on("before-quit", (e) => {
 });
 
 app.whenReady().then(async () => {
+  if (onConsole) return; // leaving: the relaunched copy starts Bagman
   Menu.setApplicationMenu(null);
   settings = loadSettings(dataDir);
   checkLastUpdate();

@@ -54,11 +54,12 @@ test("a keys file that can't be read is shown in a window, never thrown before o
   const ready = main.slice(main.indexOf("app.whenReady()"));
   assert.doesNotMatch(ready, /loadSecrets\(/, "only through readKeys");
   assert.ok(ready.indexOf("createWindow()") < ready.indexOf("readKeys()"), "the window comes first");
-  const keys = fn("readKeys");
-  assert.match(keys, /try \{\s+secrets = loadSecrets\(dataDir, crypt\(\)\)/);
+  const keys = fn("readKeysOnce");
+  assert.match(keys, /try \{\s+secrets = await loadSecrets\(dataDir, await crypt\(\)\)/);
+  assert.match(fn("readKeys"), /keysReading \?\?= readKeysOnce\(\)/, "one read at a time, so two starts can't both make keys");
   assert.match(keys, /log\(`\[desktop\] couldn't read the keys file \(\$\{e\?\.code \?\? "unknown"\}\)`\)/, "the code only, never the error's text");
   assert.match(fn("showStartError"), /win\.show\(\)/);
-  assert.match(fn("start"), /if \(!readKeys\(\)\) return;/);
+  assert.match(fn("start"), /if \(!\(await readKeys\(\)\)\) return;/);
 });
 
 test("backups: one at a time, failures tracked, a warning after three days, the held-back note, leftovers cleared", () => {
@@ -134,4 +135,17 @@ test("only the tray's Sync banks now asks the banks; the timed sync and the star
   const manual = [...main.matchAll(/tick\(\{[^}]*manual: true[^}]*\}\)/g)].map((m) => m[0]);
   assert.deepEqual(manual, ["tick({ sync: true, manual: true })"], "one place presses it: the tray item");
   assert.match(main, /label: tickRunning \? "Syncing…" : "Sync banks now", enabled: !!services && !tickRunning, click: \(\) => tick\(\{ sync: true, manual: true \}\)/);
+});
+
+// Dec 31, 2026: Electron warned that safeStorage's sync calls are going; and a Bagman opened by an older update
+// script stayed tied to that script's console window.
+test("keys use safeStorage's async calls only; a start tied to a console starts again without it", () => {
+  assert.doesNotMatch(main, /safeStorage\.(isEncryptionAvailable|encryptString|decryptString)\(/, "no deprecated calls");
+  assert.match(main, /safeStorage\.isAsyncEncryptionAvailable\(\)/);
+  assert.match(main, /safeStorage\.decryptStringAsync\(b\)\)\.result/);
+  const head = main.slice(0, main.indexOf("app.requestSingleInstanceLock()"));
+  assert.match(head, /const onConsole = process\.platform === "win32" && app\.isPackaged && !process\.env\.ELECTRON_NO_ATTACH_CONSOLE/);
+  assert.match(head, /process\.env\.ELECTRON_NO_ATTACH_CONSOLE = "1";\s+app\.relaunch\(\);\s+app\.exit\(0\);/, "set before the relaunch, so the new copy can't loop");
+  assert.match(main, /app\.whenReady\(\)\.then\(async \(\) => \{\s+if \(onConsole\) return;/);
+  assert.match(main, /writeFileSync\(hidden, "\\ufeff" \+ updater\.hiddenScript\(\{ applyFile: script \}\), "utf16le"\)/);
 });

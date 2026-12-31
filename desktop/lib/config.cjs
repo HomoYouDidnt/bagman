@@ -80,15 +80,16 @@ const LOCKED =
 const MISSING =
   "Bagman's keys file (secrets.bin) is missing, but your database is still here, and new keys can't open it. Bagman changed nothing. If you have a copy of the data folder, put secrets.bin back and choose Try again. Otherwise move the db folder out of Bagman's data folder, open Bagman, then choose Restore a backup in the tray menu.";
 
-// crypt: { available: boolean, encrypt(text) -> Buffer, decrypt(Buffer) -> text }
+// crypt: { available: boolean, encrypt(text) -> Buffer or Promise, decrypt(Buffer) -> text or Promise }
 // New keys are made only when there's no database yet: a new database password can't open one that exists.
-function loadSecrets(dir, crypt) {
+// A keys file that can't be read is never written over: reading throws before anything is saved.
+async function loadSecrets(dir, crypt) {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "secrets.bin");
   const plain = join(dir, "secrets.json");
   let s = null;
   try {
-    if (existsSync(bin) && crypt?.available) s = JSON.parse(crypt.decrypt(readFileSync(bin)));
+    if (existsSync(bin) && crypt?.available) s = JSON.parse(await crypt.decrypt(readFileSync(bin)));
     else if (existsSync(plain)) s = JSON.parse(readFileSync(plain, "utf8"));
   } catch {
     throw keysError("SECRETS_LOCKED", LOCKED);
@@ -97,17 +98,17 @@ function loadSecrets(dir, crypt) {
   if (!s && existsSync(join(dir, "db", "PG_VERSION"))) throw keysError(existsSync(bin) ? "SECRETS_LOCKED" : "SECRETS_MISSING", existsSync(bin) ? LOCKED : MISSING);
   if (!s) {
     s = { jwtSecret: secret(48), dbPassword: secret(24), authenticatorPassword: secret(24) };
-    saveSecrets(dir, crypt, s);
+    await saveSecrets(dir, crypt, s);
   }
   // Added later: seals the Gmail reader's sign-in in the database. Made once, kept with the other keys.
   if (!s.vaultKey) {
     s.vaultKey = secret(32);
-    saveSecrets(dir, crypt, s);
+    await saveSecrets(dir, crypt, s);
   }
   return s;
 }
-function saveSecrets(dir, crypt, s) {
-  if (crypt?.available) atomicWrite(join(dir, "secrets.bin"), crypt.encrypt(JSON.stringify(s)));
+async function saveSecrets(dir, crypt, s) {
+  if (crypt?.available) atomicWrite(join(dir, "secrets.bin"), await crypt.encrypt(JSON.stringify(s)));
   else atomicWrite(join(dir, "secrets.json"), JSON.stringify(s));
 }
 

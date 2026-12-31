@@ -6,16 +6,16 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { loadSecrets, userEnv, loadSettings, loginDefault } = require("../lib/config.cjs");
 
-test("an older secrets file gets a vault key once; the other keys stay", () => {
+test("an older secrets file gets a vault key once; the other keys stay", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bagman-cfg-"));
   try {
     const old = { jwtSecret: "j".repeat(64), dbPassword: "d".repeat(32), authenticatorPassword: "a".repeat(32) };
     writeFileSync(join(dir, "secrets.json"), JSON.stringify(old));
-    const s = loadSecrets(dir, null);
+    const s = await loadSecrets(dir, null);
     assert.equal(s.jwtSecret, old.jwtSecret);
     assert.equal(s.dbPassword, old.dbPassword);
     assert.equal(Buffer.from(s.vaultKey, "base64url").length, 32);
-    assert.equal(loadSecrets(dir, null).vaultKey, s.vaultKey, "made once, then kept");
+    assert.equal((await loadSecrets(dir, null)).vaultKey, s.vaultKey, "made once, then kept");
     assert.equal(JSON.parse(readFileSync(join(dir, "secrets.json"), "utf8")).vaultKey, s.vaultKey);
     // A vault key in .env.local can't replace the app's own.
     writeFileSync(join(dir, ".env.local"), "BAGMAN_VAULT_KEY=x\nPLAID_ENV=sandbox\n");
@@ -53,27 +53,27 @@ test("start at sign-in: on by default, turned on once for an older install, then
 
 // A keys file that can't be unlocked used to throw before any window, and deleting it made new keys that can't open
 // the database that's there.
-test("keys that can't be unlocked, or are missing beside a database: a clear error, nothing new made, nothing secret said", () => {
+test("keys that can't be unlocked, or are missing beside a database: a clear error, nothing new made, nothing secret said", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bagman-keys-"));
   try {
     const made = { jwtSecret: "made-up-jwt-" + "q".repeat(40), dbPassword: "made-up-db-pw-zz", authenticatorPassword: "made-up-auth-pw" };
     const locked = { available: true, encrypt: (t) => Buffer.from(t), decrypt: () => { throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString."); } };
     writeFileSync(join(dir, "secrets.bin"), Buffer.from(JSON.stringify(made)));
-    assert.throws(() => loadSecrets(dir, locked), (e) => e.code === "SECRETS_LOCKED" && /Windows locks it to the account/.test(e.message));
+    await assert.rejects(() => loadSecrets(dir, locked), (e) => e.code === "SECRETS_LOCKED" && /Windows locks it to the account/.test(e.message));
     assert.equal(readFileSync(join(dir, "secrets.bin"), "utf8"), JSON.stringify(made), "the file is left as it was");
     assert.equal(require("node:fs").existsSync(join(dir, "secrets.json")), false, "no new keys");
     // A file that decrypts to something that isn't JSON: the parse error quotes what it read, so it's not passed on.
     const garbled = { ...locked, decrypt: () => `{"dbPassword": made-up-db-pw-zz` };
-    assert.throws(() => loadSecrets(dir, garbled), (e) => e.code === "SECRETS_LOCKED" && !e.message.includes("made-up-db-pw"));
+    await assert.rejects(() => loadSecrets(dir, garbled), (e) => e.code === "SECRETS_LOCKED" && !e.message.includes("made-up-db-pw"));
     // No keys file, but a database: no new password is made for it.
     require("node:fs").rmSync(join(dir, "secrets.bin"));
     require("node:fs").mkdirSync(join(dir, "db"));
     writeFileSync(join(dir, "db", "PG_VERSION"), "16\n");
-    assert.throws(() => loadSecrets(dir, null), (e) => e.code === "SECRETS_MISSING" && /new keys can't open it/.test(e.message));
+    await assert.rejects(() => loadSecrets(dir, null), (e) => e.code === "SECRETS_MISSING" && /new keys can't open it/.test(e.message));
     assert.deepEqual(require("node:fs").readdirSync(dir).sort(), ["db"], "nothing written");
     // With no database yet, a first start still makes its keys.
     require("node:fs").rmSync(join(dir, "db"), { recursive: true });
-    assert.equal(typeof loadSecrets(dir, null).dbPassword, "string");
+    assert.equal(typeof (await loadSecrets(dir, null)).dbPassword, "string");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -98,6 +98,34 @@ test("settings are flushed to the disk before they take the real name", () => {
     assert.equal(fresh.loadSettings(dir).syncHours, 8);
   } finally {
     Object.assign(fs, { fsyncSync, renameSync, openSync });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 0.5.6: the keys file is read and written with safeStorage's async calls. A read that fails (or a promise that
+// rejects, as decryptStringAsync does) leaves the file as it was and makes nothing new.
+test("async keys: a rejected read changes nothing; a good one reads an older file and adds only the vault key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bagman-keys-async-"));
+  try {
+    const made = { jwtSecret: "made-up-jwt-" + "q".repeat(40), dbPassword: "made-up-db-pw-zz", authenticatorPassword: "made-up-auth-pw" };
+    writeFileSync(join(dir, "secrets.bin"), Buffer.from("old:" + JSON.stringify(made)));
+    require("node:fs").mkdirSync(join(dir, "db"));
+    writeFileSync(join(dir, "db", "PG_VERSION"), "17\n");
+    const rejecting = { available: true, encrypt: async (t) => Buffer.from("new:" + t), decrypt: async () => { throw new Error("decryptStringAsync failed"); } };
+    await assert.rejects(() => loadSecrets(dir, rejecting), (e) => e.code === "SECRETS_LOCKED");
+    assert.equal(readFileSync(join(dir, "secrets.bin"), "utf8"), "old:" + JSON.stringify(made), "left as it was");
+    assert.deepEqual(require("node:fs").readdirSync(dir).sort(), ["db", "secrets.bin"], "nothing new made");
+    const reading = { available: true, encrypt: async (t) => Buffer.from("new:" + t), decrypt: async (b) => String(b).replace(/^(old|new):/, "") };
+    const s = await loadSecrets(dir, reading);
+    assert.equal(s.dbPassword, made.dbPassword);
+    assert.ok(s.vaultKey, "the vault key an older file lacked");
+    const again = await loadSecrets(dir, reading);
+    assert.equal(again.vaultKey, s.vaultKey);
+    // A file that already has every key is never written again, so a roll-back to the last version reads what it wrote.
+    const before = readFileSync(join(dir, "secrets.bin"));
+    await loadSecrets(dir, reading);
+    assert.deepEqual(readFileSync(join(dir, "secrets.bin")), before);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

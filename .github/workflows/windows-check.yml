@@ -98,3 +98,9 @@ jobs:
 
       - name: Start-up test as an administrator (Run as administrator)
         run: BAGMAN_EXPECT=admin node desktop/test/windows/start-up.mjs "$BAGMAN_APP"
+
+      - name: Keys file with safeStorage's async calls (older files open, a failed read changes nothing, a roll-back reads new files)
+        run: cd desktop && bash test/windows/as-normal-user.sh 300 node_modules\\electron\\dist\\electron.exe test\\windows\\safe-storage.cjs
+
+      - name: An update shows no window, and Bagman reopened by an update script holds no console
+        run: bash desktop/test/windows/as-normal-user.sh 900 node desktop/test/windows/no-window.mjs "$BAGMAN_APP"

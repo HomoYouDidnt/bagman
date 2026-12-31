@@ -230,14 +230,36 @@ test("the installer logs that it started before it waits, and curly quotes in a 
 });
 
 test("the installer is started by a scheduled task so it outlives Bagman, with a direct start as the fallback", () => {
-  const s = u.launchScript({ applyFile: "C:\\Users\\O'Neil\\AppData\\Roaming\\Bagman\\updates\\apply-0.3.2.ps1" });
-  assert.ok(s.includes("$file = 'C:\\Users\\O''Neil\\AppData\\Roaming\\Bagman\\updates\\apply-0.3.2.ps1'"));
+  const s = u.launchScript({ applyFile: "C:\\Users\\O'Neil\\AppData\\Roaming\\Bagman\\updates\\apply-0.3.2.ps1", hiddenFile: "C:\\Users\\O'Neil\\AppData\\Roaming\\Bagman\\updates\\launch-update.vbs" });
+  assert.ok(s.includes("$hidden = 'C:\\Users\\O''Neil\\AppData\\Roaming\\Bagman\\updates\\launch-update.vbs'"));
   assert.match(s, /Register-ScheduledTask -TaskName \$task -Action \$a -Settings \$s -Force/);
   assert.match(s, /Start-ScheduledTask -TaskName \$task/);
   assert.match(s, /\$task = "Bagman update \(\$env:USERNAME\)"/, "one task per Windows user");
   assert.doesNotMatch(s, /-RunLevel Highest|-User |SYSTEM/, "runs as the person, never elevated");
-  assert.match(s, /catch \{[\s\S]*Start-Process -FilePath 'powershell\.exe'/);
   assert.match(u.cleanupScript(), /Unregister-ScheduledTask -TaskName "Bagman update \(\$env:USERNAME\)" -Confirm:\$false/);
+  assert.throws(() => u.launchScript({ applyFile: "C:\\x.ps1" }), /hidden start file/);
+});
+
+// Dec 31, 2026: an update showed a terminal window (Windows Terminal as the default), it stayed after Bagman
+// restarted, printed Electron's warnings, and closing it closed Bagman. PowerShell's -WindowStyle Hidden only hides a
+// console after it opens; Electron joins the console of whatever starts it.
+test("an update makes no window: the task and the fallback start wscript (no console), which starts PowerShell hidden", () => {
+  const s = u.launchScript({ applyFile: "C:\\A\\apply.ps1", hiddenFile: "C:\\A\\launch-update.vbs" });
+  assert.match(s, /New-ScheduledTaskAction -Execute 'wscript\.exe' -Argument \$arg/);
+  assert.match(s, /catch \{[\s\S]*Start-Process -FilePath 'wscript\.exe' -ArgumentList \$arg/);
+  assert.doesNotMatch(s, /-Execute 'powershell\.exe'|Start-Process -FilePath 'powershell\.exe'/, "PowerShell is never the task's own program");
+  const v = u.hiddenScript({ applyFile: "C:\\Users\\José\\Bagman\\updates\\apply-0.5.6.ps1" });
+  assert.match(v, /^CreateObject\("WScript\.Shell"\)\.Run "powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""C:\\Users\\José\\Bagman\\updates\\apply-0\.5\.6\.ps1""", 0, False\r\n$/, "window style 0, not waited for");
+});
+
+test("Bagman reopened by an update is tied to no console, and the unpacking draws no progress bar", () => {
+  const s = u.applyScript({ appDir: "C:\\Apps\\Bagman", zip: "C:\\x\\z.zip", sha256: sha, version: "0.5.6", pid: 4242, logFile: "C:\\x\\update.log", marker: "C:\\x\\started-0.5.6.ok" });
+  assert.match(s, /^\$ErrorActionPreference = 'Stop'; \$ProgressPreference = 'SilentlyContinue'/);
+  const set = s.indexOf("$env:ELECTRON_NO_ATTACH_CONSOLE = '1'");
+  assert.ok(set > 0, "set for every open of Bagman");
+  const opens = [...s.matchAll(/Start-Process -FilePath \(Join-Path \$app 'Bagman\.exe'\)/g)].map((m) => m.index);
+  assert.equal(opens.length, 2, "the open and the roll-back's open");
+  assert.ok(opens.every((i) => i > set), "both after it, the roll-back included");
 });
 
 test("Bagman waits for the installer's started line, and only past where the log was", async () => {

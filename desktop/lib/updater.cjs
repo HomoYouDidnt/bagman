@@ -168,7 +168,7 @@ function markStarted(dataDir, version) {
 // along. The data folder isn't touched; the app took a backup before closing.
 function applyScript({ appDir, zip, sha256, version, pid, logFile, dataDir = null, marker, waitSec = 180 }) {
   if (!marker) throw new Error("applyScript needs the started marker's path");
-  return `$ErrorActionPreference = 'Stop'
+  return `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $app = ${ps(appDir)}; $zip = ${ps(zip)}; $want = ${ps(sha256.toUpperCase())}; $ver = ${ps(version)}; $log = ${ps(logFile)}; $ok = ${ps(marker)}
 function Say($m) { Add-Content -LiteralPath $log -Value ("{0} {1}" -f (Get-Date -Format o), $m) }
 $parent = Split-Path -Parent $app; $leaf = Split-Path -Leaf $app
@@ -202,6 +202,8 @@ try {
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "opening Bagman"
+# Electron joins the console of whatever opens it: Bagman would then live and die with this script's console window.
+$env:ELECTRON_NO_ATTACH_CONSOLE = '1'
 ${dataDir ? `$env:BAGMAN_DESKTOP_DATA = ${ps(dataDir)}
 ` : ""}Remove-Item -LiteralPath $ok -Force -ErrorAction SilentlyContinue
 try { Start-Process -FilePath (Join-Path $app 'Bagman.exe') } catch { Say "couldn't open Bagman: $_" }
@@ -235,22 +237,33 @@ const TASK = "Bagman update";
 // keeps apps in job objects), which is what stopped 0.2.0 and 0.3.1 from ever swapping folders. A scheduled task
 // with no trigger runs as the same person, in their session, but belongs to Task Scheduler, so it outlives
 // Bagman. Plain Start-Process is the fallback, and the app waits for the script's "started" line either way.
-function launchScript({ applyFile }) {
+// 0.5.6: the task runs wscript.exe (a program with no console) on hiddenScript, which starts PowerShell with its
+// window hidden from the first moment. Before, the task ran powershell.exe itself, and -WindowStyle Hidden only hides
+// a console after it has opened: with Windows Terminal as the default terminal it stayed open for the whole update.
+function launchScript({ applyFile, hiddenFile }) {
+  if (!hiddenFile) throw new Error("launchScript needs the hidden start file");
   return `$ErrorActionPreference = 'Stop'
-$file = ${ps(applyFile)}; $task = "${TASK} ($env:USERNAME)"
-$arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $file + '"'
+$file = ${ps(applyFile)}; $hidden = ${ps(hiddenFile)}; $task = "${TASK} ($env:USERNAME)"
+$arg = '//B //Nologo "' + $hidden + '"'
 try {
-  $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+  $a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument $arg
   $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
   Register-ScheduledTask -TaskName $task -Action $a -Settings $s -Force | Out-Null
   Start-ScheduledTask -TaskName $task
   'launched by task'
 } catch {
   "task failed: $($_.Exception.Message)"
-  Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+  Start-Process -FilePath 'wscript.exe' -ArgumentList $arg
   'launched directly'
 }
 `;
+}
+
+// The hidden start: a VBScript (saved as UTF-16 so any name in the path survives) that runs the apply script in
+// PowerShell with window style 0, hidden from creation, and doesn't wait for it.
+function hiddenScript({ applyFile }) {
+  const cmd = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${applyFile}"`;
+  return `CreateObject("WScript.Shell").Run "${cmd.replace(/"/g, '""')}", 0, False\r\n`;
 }
 
 // Removes the leftover task after an update. It has no trigger, so it never runs on its own; this is tidying.
@@ -292,4 +305,4 @@ function outcome({ pending, current, logText = "" }) {
 }
 
 
-module.exports = { MANIFEST, EVERY, SOON, TASK, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, markerFile, markStarted, launchScript, cleanupScript, waitForLine, outcome, hashFile };
+module.exports = { MANIFEST, EVERY, SOON, TASK, newer, nextCheckDelay, fromApp, loadKey, readManifest, check, download, applyScript, markerFile, markStarted, launchScript, hiddenScript, cleanupScript, waitForLine, outcome, hashFile };
