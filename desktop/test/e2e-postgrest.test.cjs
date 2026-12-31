@@ -936,7 +936,7 @@ test("0.4.5 database fixes: a cancel dated ahead, every three months, twice a mo
     const refs = (await q(`select c.conrelid::regclass::text t from pg_constraint c where c.contype = 'f' and c.confrelid = 'public.transactions'::regclass order by 1`)).rows.map((r) => r.t);
     const body = (await q("select prosrc from pg_proc where proname = 'carry_pending'")).rows[0].prosrc;
     for (const t of refs) assert.ok(body.includes(t), `${t} points at transactions but carry_pending doesn't move it`);
-    assert.deepEqual(refs, ["handover_moves", "import_matches", "loan_payments", "receipts", "transaction_splits"]);
+    assert.deepEqual(refs, ["declined_holds", "handover_moves", "import_matches", "loan_payments", "receipts", "transaction_copies", "transaction_copies", "transaction_splits"]);
   } finally {
     await q("delete from public.affirm_events where user_id = $1 and loan_id = 'KITE-0046'", [userId]);
     await q("delete from public.affirm_plans where user_id = $1 and loan_id in ('KITE-0046', 'KITE-BI46')", [userId]);

@@ -114,6 +114,12 @@ export const ACTIONS: ActionDef[] = [
   def({ id: "account.delete", title: "Delete a hand-added account", tier: "typed", word: "DELETE", ai: "run", page: "/accounts", ui: ["AccountEdit.tsx accounts"],
     args: z.object({ account: ref }).strict(),
     describe: (a) => `Delete ${a.account} and everything typed into it. This can't be undone.` }),
+  def({ id: "account.same", title: "Say whether two accounts are the same", tier: "tap", ai: "open", page: "/accounts#check",
+    ui: ["CheckThese.tsx rpc:hand_over", "CheckThese.tsx rpc:decline_handover", "CheckThese.tsx rpc:undo_handover"],
+    args: z.object({}).strict(), describe: () => "Open Accounts, Check these, to say whether an account is one you already have." }),
+  def({ id: "transaction.same", title: "Say whether two charges are one", tier: "tap", ai: "open", page: "/accounts#check",
+    ui: ["CheckThese.tsx rpc:answer_copy"],
+    args: z.object({}).strict(), describe: () => "Open Accounts, Check these, to say whether two charges are one, or count a hidden copy again." }),
   def({ id: "account.add_manual", title: "Add something you own or owe", tier: "tap", ai: "open", page: "/accounts", ui: ["AddAccounts.tsx accounts", "ManualTxn.tsx accounts"],
     args: z.object({}).strict(), describe: () => "Open Accounts to add it." }),
 
@@ -174,7 +180,7 @@ export const ACTIONS: ActionDef[] = [
 
   // Things that need your hands or leave the app: Ask Bagman takes you there and never presses them.
   def({ id: "bank.link", title: "Link a bank", tier: "typed", ai: "open", page: "/accounts",
-    ui: ["POST /api/plaid/link-token", "POST /api/plaid/exchange", "POST /api/plaid/sandbox", "POST /api/bank/akahu", "POST /api/bank/connect/", "POST /api/demo-bank"],
+    ui: ["POST /api/plaid/link-token", "POST /api/plaid/exchange", "POST /api/plaid/sandbox", "POST /api/bank/akahu", "POST /api/bank/simplefin", "POST /api/bank/connect/", "POST /api/demo-bank"],
     args: z.object({}).strict(), describe: () => "Open Accounts to link a bank. You sign in to your bank yourself." }),
   def({ id: "bank.unlink", title: "Unlink a bank", tier: "typed", ai: "open", page: "/accounts", ui: ["POST /api/plaid/remove"],
     args: z.object({}).strict(), describe: () => "Open Accounts, where you unlink it yourself." }),

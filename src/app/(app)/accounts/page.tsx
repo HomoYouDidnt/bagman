@@ -5,6 +5,8 @@ import { AccountEdit } from "@/components/AccountEdit";
 import { AccountToggle } from "@/components/AccountToggle";
 import { HoldingFee } from "@/components/HoldingFee";
 import { QuietBanks } from "@/components/QuietBanks";
+import { CheckThese } from "@/components/CheckThese";
+import { loadCheckThese } from "@/lib/check-these-load";
 import { CardArt } from "@/components/CardArt";
 import { Merchant } from "@/components/Merchant";
 import { ownedCards } from "@/lib/cards";
@@ -56,13 +58,15 @@ const ago = (iso: string) => {
 export default async function Accounts() {
   const { supabase, user } = await getUser();
   // Manual accounts (from "Add transaction") have no Plaid item; balance (migration 0014) is the starting balance less what went out.
-  const [{ data }, { data: manual }] = await Promise.all([
+  const [{ data }, { data: manual }, check] = await Promise.all([
     supabase
       .from("plaid_items")
       .select("id, institution_name, institution_logo, institution_color, last_synced_at, consent_expires_at, created_at, status, error, provider, accounts(id, name, official_name, custom_name, mask, type, subtype, current_balance, currency, home:home_balance, included, holdings(id, name, ticker, type, quantity, value, cost_basis))")
       .order("created_at"),
     // every account: Accounts lists every account with its Include in totals switch
     supabase.from("accounts").select("id, name, custom_name, mask, type, subtype, current_balance:balance, currency, home:home_balance, included").eq("manual", true).eq("user_id", user!.id),
+    // Accounts that look like ones you have, and charges that may be one charge brought in two ways (CheckThese.tsx).
+    loadCheckThese(supabase, user!.id),
   ]);
   const items = (data ?? []) as unknown as Item[];
   const links = await linkCount(supabase);
@@ -91,6 +95,8 @@ export default async function Accounts() {
         <Link href="/accounts/add" className="btn-primary">Add account</Link>
         {!!items.length && <SyncButton />}
       </div>
+
+      <CheckThese lists={check} />
 
       {!!all.length && (
         <section className="card grid grid-cols-1 @md:grid-cols-3 divide-y @md:divide-y-0 @md:divide-x divide-line">
