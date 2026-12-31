@@ -20,6 +20,7 @@ export type Profile = {
   credit?: string; creditAsOf?: string; // a credit.ts Band and a "YYYY-MM" month
   pay?: { amount: number; every: string }; // take-home pay per check; every: a Plaid frequency (WEEKLY ... MONTHLY)
   onboarding?: string; // the first-run step to resume at (Onboarding.tsx); absent or "done" = finished
+  bankWay?: "simplefin" | "plaid" | "files" | "practice"; // how they chose to bring in bank data in the setup assistant
 };
 
 // Stored as the 2-letter code (what the model sees), shown as the full name so search works.

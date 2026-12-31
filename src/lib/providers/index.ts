@@ -34,6 +34,9 @@ export function addChoices(country?: string | null, alsoNz = false) {
     bank: plaid ? ("plaid" as const) : options.includes("akahu") ? ("akahu" as const) : null,
     // Hosted-consent connections this server has keys for. Offered first: they reach more of the country's banks.
     feeds: options.filter((p): p is FeedId => isFeed(p)),
+    // SimpleFIN needs no keys here: the person pastes a token from their own SimpleFIN account. Its Bridge reaches US and
+    // Canadian banks (through MX), so it's offered there.
+    simplefin: code === "US" || code === "CA",
     investments: plaid && code === "US",
     sandbox: plaid && process.env.PLAID_ENV === "sandbox",
     // No Plaid keys at all: a made-up bank instead (api/demo-bank), so Bagman can be tried with only a database.

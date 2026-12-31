@@ -12,6 +12,7 @@ import { Logo } from "@/components/Logo";
 import { LinkCountNote, linkedText, useAkahu, useLinkBank, useLinkCount } from "@/components/PlaidButtons";
 import { ClearTestData } from "@/components/ClearTestData";
 import { ImportStatement } from "@/components/ImportStatement";
+import { SimplefinConnect } from "@/components/SimplefinConnect";
 import { PayFound } from "@/components/PayFound";
 import { CalendarReview } from "@/components/CalendarReview";
 import type { CalPending } from "@/lib/bills-calendar";
@@ -123,45 +124,64 @@ function BankStep({ choices, country, info, next, reload, live, practice }: { ch
 // Plaid banks for this country, keys or not: the real path goes through the key step until real banks are on.
 const plaidHere = (c: AddChoices) => c.bank === "plaid" || c.plaidMissing;
 
-// Three ways in. The real bank is first and recommended; practice money is the made-up bank (no Plaid account needed).
-function StartStep({ choices, plaidLive, go, country }: { choices: AddChoices; plaidLive: boolean; go: (to: Step) => void; country: { locale: string; currency: string } }) {
+// The first question: how bank data comes in. SimpleFIN is the default where it reaches (US, Canada): $1.50 a month paid
+// to SimpleFIN, one pasted code, no developer account. Plaid's free Trial is free for 10 bank logins for good but needs a
+// developer sign-up and an ID check; it goes first when this copy already has real Plaid keys. Statement files are free
+// and need no account. Practice money is a made-up bank for looking around. Any of them can change later, and accounts
+// can mix ways: one that moves from one way to another counts once (handover, migration 0058).
+type Way = NonNullable<Profile["bankWay"]>;
+function StartStep({ choices, plaidLive, go, country }: { choices: AddChoices; plaidLive: boolean; go: (to: Step, patch?: Partial<Profile>) => void; country: { locale: string; currency: string } }) {
   const [practicing, setPracticing] = useState(false);
   const [byHand, setByHand] = useState(false);
   const plaid = plaidHere(choices);
-  const real = plaid || !!choices.bank || choices.feeds.length > 0;
-  const Option = ({ title, body, onClick, primary }: { title: string; body: string; onClick: () => void; primary?: boolean }) => (
+  const other = !plaid && (!!choices.bank || choices.feeds.length > 0); // Akahu or a hosted feed: the bank step
+  const pick = (way: Way, to: Step) => go(to, { bankWay: way });
+  const Option = ({ title, body, onClick, primary, note }: { title: string; body: string; onClick: () => void; primary?: boolean; note?: string }) => (
     <button type="button" onClick={onClick} className={`w-full text-left rounded-xl border p-4 hover:border-ink transition-colors ${primary ? "border-ink" : "border-line"}`}>
       <span className="block font-medium">{title}{primary && <span className="ml-2 text-xs font-normal text-muted">Recommended</span>}</span>
       <span className="block text-sm text-muted mt-0.5">{body}</span>
+      {note && <span className="block text-xs text-muted mt-1.5">{note}</span>}
     </button>
   );
   if (byHand)
     return (
       <div className="space-y-5">
-        <Head title="Add your money by hand" body="Import a statement file from your bank's website (CSV, OFX or QIF), or add accounts and type in what you have." />
+        <Head title="Bring in statement files" body="Download statements from your bank's website (often under Download or Export on the account page: CSV, OFX, QFX, QIF or PDF) and import them here. Free, and no account anywhere. You import new ones yourself, about once a month. You can also skip this and import later." />
         <div className="flex flex-col gap-3">
           <ImportStatement accounts={[]} locale={country.locale} currency={country.currency} />
           <Link href="/accounts/add" className="btn">Add an account by hand</Link>
-          <button onClick={() => go("money")} className="btn-primary">Continue</button>
+          <button onClick={() => pick("files", "money")} className="btn-primary">Continue</button>
         </div>
         <Skip onClick={() => setByHand(false)} label="Back" />
       </div>
     );
+  const simplefinFirst = choices.simplefin && !plaidLive;
+  const simplefin = choices.simplefin && (
+    <Option key="sf" primary={simplefinFirst} title="SimpleFIN" body="Paste one code from SimpleFIN and your accounts come in. It updates about once a day and reaches many US and Canadian banks."
+      note="$1.50 a month or $15 a year plus tax, paid to SimpleFIN. You sign up, subscribe and link your bank there, about 10 minutes." onClick={() => pick("simplefin", "simplefin")} />
+  );
+  const plaidOpt = plaid && (
+    <Option key="plaid" primary={!simplefinFirst} title={plaidLive ? "Plaid" : "Plaid's free Trial"}
+      body={plaidLive ? "Bagman reads your accounts through Plaid. It can see them, never move money." : "Free for 10 bank logins. You make a Plaid developer account and pass its ID check; Bagman walks you through it, about 30 minutes."}
+      note={plaidLive ? undefined : "The 10 are for life: removing a bank never gives its login back."} onClick={() => pick("plaid", plaidLive ? "bank" : "keys")} />
+  );
   return (
     <div className="space-y-5">
-      <Head title="How do you want to start?" body="You can switch later. Practice money and by-hand accounts can both move to a real bank." />
+      <Head title="How do you want to bring in your bank data?" body="You can change this later, or mix: one way for some accounts, another for the rest. Your bank password never goes into Bagman." />
       <div className="space-y-3">
-        {real && <Option primary title="Connect my real bank" body={plaid ? (plaidLive ? "Bagman reads your accounts through Plaid. It can see them, never move money." : "Bagman reads your accounts through Plaid, free for up to 10 banks. First you make a free Plaid account; Bagman walks you through it.") : "Bagman reads your accounts through a secure link. It can see them, never move money."} onClick={() => go(plaid && !plaidLive ? "keys" : "bank")} />}
+        {simplefinFirst ? [simplefin, plaidOpt] : [plaidOpt, simplefin]}
+        {other && <Option primary={!plaid && !choices.simplefin} title="Link my bank" body="Bagman reads your accounts through a secure link. It can see them, never move money." onClick={() => pick("plaid", "bank")} />}
+        <Option title="Statement files" body="Free, with no account anywhere. Download statements from your bank's website and import them; you bring in new ones yourself." onClick={() => setByHand(true)} />
         {practicing ? (
           <div className="rounded-xl border border-line p-4 space-y-3">
             <p className="text-sm">Bagman adds a made-up bank with a few months of made-up spending. A banner stays at the top until you switch to your real bank.</p>
-            <DemoBankButton primary onDone={() => go("money")} />
+            <DemoBankButton primary onDone={() => pick("practice", "money")} />
           </div>
         ) : (
           <Option title="Try it with practice money" body="Made-up accounts, so you can look around before you connect anything." onClick={() => setPracticing(true)} />
         )}
-        <Option title="Enter it myself" body="Import statements from your bank's website, or type in your accounts." onClick={() => setByHand(true)} />
       </div>
+      <Skip onClick={() => go("money")} label="Skip for now: I'll choose later in Settings" />
     </div>
   );
 }
@@ -185,7 +205,7 @@ function KeysStep({ next, back }: { next: () => void; back: () => void }) {
   }
   const a = (href: string, label: string) => <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4">{label}</a>;
   const parts = [
-    { title: "Make a free Plaid account", body: <>Plaid is the service banks use to share your accounts with apps like this one. Make an account at {a("https://dashboard.plaid.com/signup", "dashboard.plaid.com")}. Any name works for the company; it&apos;s just you.</> },
+    { title: "Make a free Plaid account", body: <>Plaid is the service banks use to share your accounts with apps like this one. Make an account at {a("https://dashboard.plaid.com/signup", "dashboard.plaid.com")}. Plaid asks for a company name: your own name is fine. It checks your ID, so use your real details.</> },
     { title: "Turn on real banks", body: <>In Plaid&apos;s dashboard, ask for production access and pick the free Trial. It covers 10 banks. Plaid has to approve it before real banks work, so you can try practice money while you wait.</> },
   ];
   return (
@@ -347,11 +367,15 @@ export function Onboarding({ profile: initial, start, setupCountry, choices, set
     router.push(href);
   }
 
-  const shown = STEPS.filter((s) => s !== "result" && (s !== "keys" || plaidHere(choices)));
+  // The steps their way takes: SimpleFIN's paste, or Plaid's keys and bank, not both.
+  const way = profile.bankWay;
+  const shown = STEPS.filter((s) => s !== "result" && (s !== "simplefin" || way === "simplefin") && (s !== "keys" || (plaidHere(choices) && (way === "plaid" || !way)))
+    && (s !== "bank" || way !== "simplefin"));
   const i = shown.indexOf(step);
   const body: Record<Step, ReactNode> = {
     country: <Welcome profile={profile} onDone={(p) => { setProfile(p); setStep("start"); router.refresh(); }} />,
     start: <StartStep choices={choices} plaidLive={setup.plaidLive} go={go} country={countryOf(profile.country)} />,
+    simplefin: <SimplefinConnect guide onBack={() => go("start")} onDone={() => go("money")} />,
     keys: <KeysStep next={() => { go("bank"); router.refresh(); }} back={() => go("start")} />,
     bank: <BankStep choices={choices} country={countryOf(profile.country).code} info={info} next={() => save()} reload={() => load().then(setInfo)} live={setup.plaidLive} practice={setup.practice} />,
     money: <MoneyStep pay={setup.pay} bills={setup.bills} next={() => save()} />,
@@ -362,7 +386,8 @@ export function Onboarding({ profile: initial, start, setupCountry, choices, set
     <div className="w-full max-w-lg space-y-5">
       <div className="flex items-center justify-between px-1">
         <Logo />
-        {i >= 0 && <span className="text-xs text-muted tabular">Step {i + 1} of {shown.length}</span>}
+        {/* The total depends on the way they pick, so it shows only once there is one: no "of 6" turning into "of 5". */}
+        {i >= 0 && <span className="text-xs text-muted tabular">Step {i + 1}{step === "country" || step === "start" ? "" : ` of ${shown.length}`}</span>}
         {setup.reopened && <Link href="/" className="text-xs text-muted underline underline-offset-4 hover:text-ink">Back to Bagman</Link>}
       </div>
       {i >= 0 && (

@@ -2,7 +2,7 @@
 // Pure: `node src/lib/setup-steps.test.ts` runs it.
 
 // The setup assistant's steps (Onboarding.tsx), in order. Here, not in that client file, so /welcome can read them.
-export const WELCOME_STEPS = ["country", "start", "keys", "bank", "money", "goal", "result"] as const;
+export const WELCOME_STEPS = ["country", "start", "simplefin", "keys", "bank", "money", "goal", "result"] as const;
 export type WelcomeStep = (typeof WELCOME_STEPS)[number];
 
 export type SetupFacts = { realBank: boolean; practice: number; payKnown: boolean; billsLeft: number; goals: number };

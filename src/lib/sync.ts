@@ -6,6 +6,9 @@ import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
 import { mostCommon, readRhythm } from "@/lib/recurring-find";
+import { claim, connectionRef, fetchAccounts, mapSet, mayAsk, openAccess, readToken, sealAccess, window as sfWindow } from "@/lib/providers/simplefin";
+import { maskFromName } from "@/lib/handover-match";
+import { handOver, type HandoverResult } from "@/lib/handover";
 import { FREQS } from "@/lib/freq";
 import { allRows } from "@/lib/all-rows";
 import { savePlaidSync } from "@/lib/plaid-save";
@@ -20,7 +23,7 @@ export const ITEM_COLS = "id, user_id, access_token, cursor, provider";
 // One connection, whichever service it comes through. Each writes the same accounts and transactions tables.
 // The made-up bank (api/demo-bank) has nothing to fetch.
 export const DEMO_TOKEN = "access-sandbox-demo-";
-export const syncItem = (item: Item) => item.access_token?.startsWith(DEMO_TOKEN) ? Promise.resolve({ added: 0, modified: 0, removed: 0 }) : (item.provider === "akahu" ? syncAkahu(item) : isFeed(item.provider) ? syncFeed(item, item.provider) : syncPlaid(item as PlaidItem));
+export const syncItem = (item: Item) => item.access_token?.startsWith(DEMO_TOKEN) ? Promise.resolve({ added: 0, modified: 0, removed: 0 }) : (item.provider === "akahu" ? syncAkahu(item) : item.provider === "simplefin" ? syncSimplefin(item) : isFeed(item.provider) ? syncFeed(item, item.provider) : syncPlaid(item as PlaidItem));
 
 // Pulls accounts, transactions (cursor-based), recurring streams and investment holdings for one Plaid item.
 async function syncPlaid(item: PlaidItem) {
@@ -318,11 +321,13 @@ export async function linkItem(userId: string, publicToken: string, countries?: 
   const env = ex.access_token.startsWith("access-production-") ? "production" : ex.access_token.startsWith("access-sandbox-") ? "sandbox" : "other";
   await db.from("plaid_link_log").upsert({ user_id: userId, plaid_item_id: ex.item_id, institution_id: institutionId, institution_name: details?.institution_name ?? null, env, plaid_client: clientTag(process.env.PLAID_CLIENT_ID) }, { onConflict: "plaid_item_id", ignoreDuplicates: true });
   const synced = await syncItem(item);
+  // The same account already here another way (statement files, SimpleFIN): this link takes over, counted once.
+  const handover = await handOver(db, userId, item.id).catch((e) => (console.error("[bagman] handover:", e instanceof Error ? e.message : e), null));
   // What the "Linked ..." message counts: this connection's accounts and holdings.
   const { data: accts } = await db.from("accounts").select("id").eq("item_id", item.id);
   const ids = (accts ?? []).map((a) => a.id);
   const { count: holdings } = ids.length ? await db.from("holdings").select("id", { count: "exact", head: true }).in("account_id", ids) : { count: 0 };
-  return { ...synced, institution: details?.institution_name ?? null, accounts: ids.length, holdings: holdings ?? 0 };
+  return { ...synced, institution: details?.institution_name ?? null, accounts: ids.length, holdings: holdings ?? 0, handover };
 }
 
 // Akahu personal app: the server's two tokens reach one Akahu login (every NZ bank connected to it), so one item per user.
@@ -365,7 +370,78 @@ export async function linkFeed(userId: string, id: FeedId, ref: string, institut
     .upsert({ user_id: userId, provider: id, plaid_item_id: `${id}:${ref}`, access_token: token, institution_name: institution, institution_logo: null }, { onConflict: "plaid_item_id" })
     .select(ITEM_COLS).single();
   if (error) throw error;
-  return syncFeed(item as Item, id);
+  const synced = await syncFeed(item as Item, id);
+  await handOver(db, userId, (item as Item).id).catch((e) => console.error("[bagman] handover:", e instanceof Error ? e.message : e));
+  return synced;
+}
+
+// ---- SimpleFIN ----
+// The access URL is sealed in access_token (simplefin.ts); feed_calls holds when Bagman asked (migration 0057), so the
+// Bridge's 24-a-day line is never crossed, whoever presses Sync now how often. A sync it can't make yet is skipped,
+// not failed: the last good data stays, and the connection isn't marked broken.
+type SfItem = Item & { feed_calls?: string[] | null };
+async function syncSimplefin(item: SfItem, now = Date.now(), force = false) {
+  const db = createAdminClient();
+  const { data: row } = await db.from("plaid_items").select("feed_calls").eq("id", item.id).maybeSingle();
+  const calls = ((row?.feed_calls ?? item.feed_calls ?? []) as string[]).filter((c) => now - Date.parse(c) < 864e5);
+  const may = mayAsk(calls, now, force);
+  if (!may.ok) return { added: 0, modified: 0, removed: 0, waited: true as const, notices: [] as string[] };
+  if (!item.access_token) throw Object.assign(new Error("This SimpleFIN connection has no sign-in. Paste a new setup token on Accounts, Add accounts."), { code: "SFIN_SEAL" });
+  const access = openAccess(item.access_token, process.env.BAGMAN_VAULT_KEY);
+  const w = sfWindow(item.cursor, now);
+  await db.from("plaid_items").update({ feed_calls: [...calls, new Date(now).toISOString()] }).eq("id", item.id);
+  const set = await fetchAccounts(access, w);
+  const { accounts, txns, notices } = mapSet(set, maskFromName);
+  const saved = await saveFeed(item, accounts, txns);
+  // A pending row SimpleFIN no longer sends (it posted under a new id, or the bank dropped it) goes: the posted one stands
+  // in for it. Only this connection's pending rows inside the window just asked for.
+  const sent = new Set(txns.map((t) => t.plaid_transaction_id));
+  const ids = (await db.from("accounts").select("id").eq("item_id", item.id)).data?.map((a) => a.id as string) ?? [];
+  let removed = 0;
+  if (ids.length) {
+    const stale = await allRows<{ id: string; plaid_transaction_id: string }>((a, b) => db.from("transactions").select("id, plaid_transaction_id").eq("user_id", item.user_id).in("account_id", ids)
+      .eq("pending", true).gte("date", new Date(w.start * 1000).toISOString().slice(0, 10)).order("id").range(a, b));
+    const gone = stale.filter((t) => !sent.has(t.plaid_transaction_id as string)).map((t) => t.id as string);
+    if (gone.length) { await db.from("transactions").delete().in("id", gone); removed = gone.length; }
+  }
+  // What SimpleFIN wants the person to see (a bank to sign in to again there) shows on the connection.
+  if (notices.length) await db.from("plaid_items").update({ error: notices.join(" ") }).eq("id", item.id);
+  return { ...saved, removed, notices };
+}
+
+/** Connects SimpleFIN from a pasted setup token. The token works once, so the access URL is sealed and saved the moment
+ *  SimpleFIN hands it over, before anything else can fail; the first sync then runs in the same step and is the test.
+ *  Pasting a token for the same SimpleFIN account again updates its one connection. */
+export async function linkSimplefin(userId: string, pasted: string) {
+  const key = process.env.BAGMAN_VAULT_KEY;
+  const t = readToken(pasted);
+  sealAccess("check", key); // no key: say so before the token is used up
+  const access = "access" in t ? t.access : await claim(t.claim);
+  const db = createAdminClient();
+  const ref = `simplefin:${connectionRef(access)}`;
+  const { data: other } = await db.from("plaid_items").select("id").eq("plaid_item_id", ref).neq("user_id", userId).limit(1);
+  if (other?.length) throw Object.assign(new Error("This SimpleFIN account is already connected to another Bagman sign-in on this computer. Each person needs their own SimpleFIN account."), { code: "SFIN_TAKEN" });
+  const { data: item, error } = await db.from("plaid_items")
+    .upsert({ user_id: userId, provider: "simplefin", plaid_item_id: ref, access_token: sealAccess(access, key), institution_name: "SimpleFIN", institution_logo: null, status: "ok", error: null }, { onConflict: "plaid_item_id" })
+    .select(ITEM_COLS).single();
+  if (error) throw error;
+  // The first ask is the test of the connection; it goes ahead whatever the hourly gap says (a new token, a new start).
+  const synced = await syncSimplefin(item as Item, Date.now(), true).catch(async (e) => {
+    await db.from("plaid_items").update({ status: (e as { code?: string }).code ?? "ERROR", error: e instanceof Error ? e.message : "SimpleFIN failed" }).eq("id", (item as Item).id);
+    throw e;
+  });
+  const { data: accts } = await db.from("accounts").select("id, name, official_name").eq("item_id", (item as Item).id);
+  // The connection shows by its banks' names ("Sample Bank (SimpleFIN)"), not just "SimpleFIN".
+  const names = [...new Set((accts ?? []).map((a) => a.official_name as string | null).filter(Boolean))];
+  if (names.length) await db.from("plaid_items").update({ institution_name: `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""} (SimpleFIN)` }).eq("id", (item as Item).id);
+  // A new token for the same SimpleFIN account moves its accounts here (they keep their ids): an older connection left
+  // with none is gone, so it isn't asked again and doesn't show as broken.
+  const { data: olds } = await db.from("plaid_items").select("id, accounts(id)").eq("user_id", userId).eq("provider", "simplefin").neq("id", (item as Item).id);
+  const empty = (olds ?? []).filter((o) => !(o.accounts as unknown[] | null)?.length).map((o) => o.id as string);
+  if (empty.length && (accts ?? []).length) await db.from("plaid_items").delete().eq("user_id", userId).in("id", empty);
+  let handover: HandoverResult = { done: [], suggest: [] };
+  try { handover = await handOver(db, userId, (item as Item).id); } catch (e) { console.error("[bagman] handover:", e instanceof Error ? e.message : e); }
+  return { ...synced, itemId: (item as Item).id, accounts: (accts ?? []).length, banks: [...new Set((accts ?? []).map((a) => a.official_name as string | null).filter(Boolean))] as string[], handover };
 }
 
 // Writes any provider's accounts and rows the same way: new rows get the user's rules, seen rows keep their edits.

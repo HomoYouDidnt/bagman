@@ -58,7 +58,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <Nav />
         <div className="hidden md:block mt-auto px-3 space-y-3">
           <ThemeToggle />
-          <p className="text-[11px] text-muted leading-relaxed">Bagman is a personal project. Bank data comes from Plaid.</p>
+          <p className="text-[11px] text-muted leading-relaxed">Bagman is a personal project. Bank data comes from the services you connect.</p>
         </div>
       </aside>
       <div className="flex-1 min-w-0 md:py-3 md:pr-3">

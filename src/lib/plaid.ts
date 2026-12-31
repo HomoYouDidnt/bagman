@@ -41,7 +41,7 @@ export function plaidError(e: unknown): { code: string; message: string } {
   const d = (e as { response?: { data?: { error_code?: string; display_message?: string | null; error_message?: string } } })?.response?.data;
   if (d?.error_code) return { code: d.error_code, message: d.display_message || d.error_message || d.error_code };
   const code = (e as { code?: unknown })?.code; // other providers (src/lib/providers) throw { code: "AKAHU_401", message }
-  if (typeof code === "string" && code.startsWith("AKAHU_") && e instanceof Error) return { code, message: e.message };
+  if (typeof code === "string" && /^(AKAHU|SFIN)_/.test(code) && e instanceof Error) return { code, message: e.message };
   return { code: "ERROR", message: e instanceof Error ? e.message : "Plaid request failed" };
 }
 

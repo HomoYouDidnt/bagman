@@ -522,3 +522,203 @@ test("0056: a stream the bank couldn't schedule reads Bagman's reading of its ch
     await q("delete from auth.users where id = $1", [u]);
   }
 });
+
+test("0058: one real account linked two ways counts once; the move undoes exactly; a statement into a linked account adds no copies", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000581", v = "eeeeeeee-0000-0000-0000-000000000582";
+  const q = (sql, args) => db.pool.query(sql, args);
+  const rows = async (sql, args) => (await q(sql, args)).rows;
+  await q("insert into auth.users (id, email) values ($1, 'ways58@bagman.test'), ($2, 'other58@bagman.test')", [u, v]);
+  let n = 0;
+  const item = async (who, name) => (await q("insert into public.plaid_items (user_id, plaid_item_id, access_token, institution_name) values ($1, $2, 'access-sandbox-mig58', $3) returning id", [who, `mig58-${++n}`, name])).rows[0].id;
+  const acct = async (who, itemId, name, o = {}) => (await q(
+    `insert into public.accounts (user_id, item_id, plaid_account_id, name, mask, type, subtype, manual, included, current_balance)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0) returning id`,
+    [who, itemId, itemId ? `mig58-acct-${++n}` : null, name, o.mask ?? null, o.type ?? "depository", o.subtype ?? "checking", !itemId, o.included ?? true])).rows[0].id;
+  // One real account's year: the 5th of each month, a different amount each month.
+  const ledger = Array.from({ length: 12 }, (_, i) => ({ date: `2026-${String(i + 1).padStart(2, "0")}-05`, amount: 10 * (i + 1) + 0.25 }));
+  const ledgerSum = ledger.reduce((s, r) => s + r.amount, 0);
+  const tx = async (who, account, r, o = {}) => (await q(
+    `insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name, pending, manual, import_key)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+    [who, account, o.manual ? null : `${o.tag ?? "t"}-${r.date}-${++n}`, r.date, r.amount, o.name ?? "SAMPLE ROW", o.pending ?? false, !!o.manual, o.manual ? `${r.date}|${r.amount}|sample|${++n}` : null])).rows[0].id;
+  const months = (from, to) => ledger.slice(from - 1, to);
+  // What every total reads: rows on switched-on accounts (0048's tracked()).
+  const counted = async (who) => (await rows("select count(*)::int n, coalesce(sum(t.amount), 0)::float s from public.transactions t where t.user_id = $1 and public.tracked(t)", [who]))[0];
+  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 0.005, `${msg}: ${a} vs ${b}`);
+  const state = async (who) => ({
+    txns: await rows("select id, account_id, date::text d, amount::float a, pending from public.transactions where user_id = $1 order by id", [who]),
+    accts: await rows("select id, included from public.accounts where user_id = $1 order by id", [who]),
+  });
+  const c = await db.pool.connect();
+  const as = async (who, sql, args, keep = false) => {
+    await c.query("begin");
+    try {
+      await c.query("set local role authenticated");
+      await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who, role: "authenticated" })]);
+      const r = (await c.query(sql, args)).rows;
+      await c.query(keep ? "commit" : "rollback");
+      return r;
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    }
+  };
+  try {
+    // The other person has the very same accounts and rows; nothing below may touch them.
+    const vFile = await acct(v, null, "Everyday Checking ...1234"), vSf = await acct(v, await item(v, "Sample Fargo"), "Everyday Checking 1234");
+    for (const r of months(1, 11)) await tx(v, vFile, r, { manual: true });
+    for (const r of months(9, 12)) await tx(v, vSf, r, { tag: "vsf" });
+    const vBefore = await state(v);
+
+    // 1. Statement files, then SimpleFIN: the file covers Jan-Nov, SimpleFIN Sep-Dec.
+    const file = await acct(u, null, "Everyday Checking ...1234");
+    const sfItem = await item(u, "Sample Fargo"), sf = await acct(u, sfItem, "Everyday Checking 1234");
+    for (const r of months(1, 11)) await tx(u, file, r, { manual: true });
+    for (const r of months(9, 12)) await tx(u, sf, r, { tag: "sf" });
+    near((await counted(u)).s, ledgerSum + months(9, 11).reduce((s, r) => s + r.amount, 0), "before: Sep-Nov counted twice");
+    const before1 = await state(u);
+    const h1 = (await rows("select public.hand_over($1, $2, true) id", [sf, file]))[0].id;
+    assert.deepEqual(await counted(u), { n: 12, s: (await counted(u)).s });
+    near((await counted(u)).s, ledgerSum, "after: one copy of the year");
+    assert.equal((await rows("select count(*)::int n from public.transactions where account_id = $1", [sf]))[0].n, 12, "the history is one line on the new account");
+    assert.deepEqual((await rows("select date::text d from public.transactions where account_id = $1 order by date", [file])).map((r) => r.d),
+      ["2026-09-05", "2026-10-05", "2026-11-05"], "the file's rows from the first SimpleFIN day on stay on the old account");
+    assert.deepEqual(await rows("select starts_on::text s, state, how from public.account_handovers where id = $1", [h1]), [{ s: "2026-09-05", state: "active", how: "auto" }]);
+    assert.equal((await rows("select included from public.accounts where id = $1", [file]))[0].included, false);
+    assert.equal((await rows("select public.hand_over($1, $2, true) id", [sf, file]))[0].id, h1, "again: the same handover, nothing new");
+    // Undo puts back exactly what was there.
+    await q("select public.undo_handover($1)", [h1]);
+    assert.deepEqual(await state(u), before1, "undo: every row and switch as before");
+    assert.equal((await rows("select public.hand_over($1, $2, true) id", [sf, file]))[0].id, null, "an undone pair isn't made again on its own");
+    // The person confirms it themselves.
+    const h1b = (await as(u, "select public.hand_over($1, $2) id", [sf, file], true))[0].id;
+    near((await counted(u)).s, ledgerSum, "confirmed: one copy");
+    assert.equal((await rows("select how from public.account_handovers where id = $1", [h1b]))[0].how, "confirmed");
+    // Removing the SimpleFIN connection takes its rows with it: the handover undoes first, so the file's history comes home.
+    await q("delete from public.plaid_items where id = $1", [sfItem]);
+    assert.deepEqual(await rows("select count(*)::int n, bool_and(a.included) i from public.transactions t join public.accounts a on a.id = t.account_id where t.account_id = $1", [file]), [{ n: 11, i: true }]);
+    near((await counted(u)).s, months(1, 11).reduce((s, r) => s + r.amount, 0), "the file's year counts again");
+    await q("delete from public.accounts where id = $1", [file]);
+
+    // 2. SimpleFIN, then Plaid mid-year.
+    const s2 = await acct(u, await item(u, "Sample Fargo"), "Checking (2222)");
+    const p2 = await acct(u, await item(u, "Sample Fargo Bank"), "Checking", { mask: "2222" });
+    const sfRows = [];
+    for (const r of months(1, 12)) sfRows.push({ r, id: await tx(u, s2, r, { tag: "sf2" }) });
+    for (const r of months(7, 12)) await tx(u, p2, r, { tag: "pl2" });
+    await q("select public.hand_over($1, $2, true)", [p2, s2]);
+    assert.deepEqual(await counted(u), { n: 12, s: (await counted(u)).s });
+    near((await counted(u)).s, ledgerSum, "SimpleFIN then Plaid: one copy");
+    // SimpleFIN's next sync writes a moved row again with its own account: it stays where the handover put it.
+    const feb = sfRows[1];
+    const { rows: [ptid] } = await q("select plaid_transaction_id p from public.transactions where id = $1", [feb.id]);
+    await q(`insert into public.transactions (user_id, account_id, plaid_transaction_id, date, amount, name) values ($1, $2, $3, $4, $5, 'SAMPLE ROW')
+             on conflict (plaid_transaction_id) do update set account_id = excluded.account_id, amount = excluded.amount`, [u, s2, ptid.p, feb.r.date, feb.r.amount]);
+    assert.equal((await rows("select account_id from public.transactions where id = $1", [feb.id]))[0].account_id, p2);
+    // Plaid's history fills in later (Mar-Jun): the moved copies of those months go back, still one copy.
+    for (const r of months(3, 6)) await tx(u, p2, r, { tag: "pl2" });
+    assert.equal((await rows("select starts_on::text s from public.account_handovers where to_account = $1 and state = 'active'", [p2]))[0].s, "2026-03-05");
+    assert.deepEqual(await counted(u), { n: 12, s: (await counted(u)).s });
+    near((await counted(u)).s, ledgerSum, "history filled in: still one copy");
+    // SimpleFIN sends a row it hadn't before, from before Plaid starts: it moves over and counts.
+    await tx(u, s2, { date: "2026-01-20", amount: 7.5 }, { tag: "sf2" });
+    near((await counted(u)).s, ledgerSum + 7.5, "a late row from the old way counts, once");
+    await q("delete from public.accounts where id in ($1, $2)", [s2, p2]);
+
+    // 3. Plaid, then SimpleFIN (SimpleFIN reaches back 90 days). A pending row on Plaid stays behind.
+    const p3 = await acct(u, await item(u, "Sample Fargo"), "Checking", { mask: "3333" });
+    const s3 = await acct(u, await item(u, "Sample Fargo"), "Checking x3333");
+    for (const r of months(1, 12)) await tx(u, p3, r, { tag: "pl3" });
+    const pend = await tx(u, p3, { date: "2026-08-01", amount: 99 }, { tag: "pl3", pending: true });
+    for (const r of months(10, 12)) await tx(u, s3, r, { tag: "sf3" });
+    const before3 = await state(u);
+    const h3 = (await rows("select public.hand_over($1, $2, true) id", [s3, p3]))[0].id;
+    assert.deepEqual(await counted(u), { n: 12, s: (await counted(u)).s });
+    near((await counted(u)).s, ledgerSum, "Plaid then SimpleFIN: one copy");
+    assert.equal((await rows("select account_id from public.transactions where id = $1", [pend]))[0].account_id, p3, "a pending row never moves");
+    // Chained: SimpleFIN then hands over to a newer Plaid link. The older handover can't be undone first.
+    const p3b = await acct(u, await item(u, "Sample Fargo"), "Checking", { mask: "3333" });
+    for (const r of months(12, 12)) await tx(u, p3b, r, { tag: "pl3b" });
+    const before3b = await state(u);
+    const h3b = (await rows("select public.hand_over($1, $2, true) id", [p3b, s3]))[0].id;
+    near((await counted(u)).s, ledgerSum, "chained: still one copy");
+    await assert.rejects(q("select public.undo_handover($1)", [h3]), /newer handover/);
+    await q("select public.undo_handover($1)", [h3b]);
+    assert.deepEqual(await state(u), before3b, "undo the newer one: exact");
+    await q("select public.undo_handover($1)", [h3]);
+    const after3 = await state(u);
+    assert.deepEqual(after3.txns, before3.txns.concat(after3.txns.filter((t) => !before3.txns.some((b) => b.id === t.id))).sort((a, b) => a.id.localeCompare(b.id)), "undo the older one: exact");
+    assert.deepEqual(after3.accts.filter((a) => before3.accts.some((b) => b.id === a.id)), before3.accts);
+    await assert.rejects(q("select public.undo_handover($1)", [h3]), /already undone/);
+
+    // 4. An account the person switched off themselves is left alone; a checking and a card are two accounts.
+    const off = await acct(u, await item(u, "Sample Fargo"), "Old checking", { mask: "4444", included: false });
+    const new4 = await acct(u, await item(u, "Sample Fargo"), "Checking", { mask: "4444" });
+    for (const r of months(1, 3)) await tx(u, off, r, { tag: "off" });
+    await tx(u, new4, months(2, 2)[0], { tag: "new4" });
+    const before4 = await state(u);
+    await assert.rejects(q("select public.hand_over($1, $2, true)", [new4, off]), /switched off/);
+    const card = await acct(u, await item(u, "Sample Fargo"), "Card", { mask: "4444", type: "credit", subtype: "credit card" });
+    await assert.rejects(q("select public.hand_over($1, $2, true)", [card, new4]), /different kinds/);
+    assert.deepEqual((await state(u)).txns, before4.txns, "nothing moved");
+    assert.equal((await rows("select count(*)::int n from public.account_handovers where to_account in ($1, $2)", [new4, card]))[0].n, 0);
+    // "Not the same account": recorded once, and the pair isn't made on its own after.
+    const sib = await acct(u, await item(u, "Sample Fargo"), "Checking", { mask: "4444" });
+    await as(u, "select public.decline_handover($1, $2)", [sib, new4], true);
+    await as(u, "select public.decline_handover($1, $2)", [sib, new4], true);
+    assert.equal((await rows("select count(*)::int n from public.account_handovers where to_account = $1 and state = 'declined'", [sib]))[0].n, 1);
+    assert.equal((await rows("select public.hand_over($1, $2, true) id", [sib, new4]))[0].id, null);
+
+    // 5. A statement file into a linked account: rows the link has aren't added; a new one is; pending never matches.
+    const linked = await acct(u, await item(u, "Sample Fargo"), "Checking", { mask: "5555" });
+    await tx(u, linked, { date: "2026-12-02", amount: 15 }, { tag: "l5" });
+    await tx(u, linked, { date: "2026-12-10", amount: 42 }, { tag: "l5", pending: true });
+    const file5 = [["2026-12-03", 15, "k1"], ["2026-12-04", 15, "k2"], ["2026-12-10", 42, "k3"], ["2026-12-20", 99, "k4"], ["2026-12-08", 15, "k5"]];
+    const importRows = (account, keys) => as(u, `insert into public.transactions (account_id, date, amount, name, merchant_name, import_key, manual)
+      select $1, (r->>0)::date, (r->>1)::numeric, 'SAMPLE ROW', 'SAMPLE ROW', r->>2, true from jsonb_array_elements($2::jsonb) r
+      on conflict (account_id, import_key) do nothing returning amount::float a, date::text d`, [account, JSON.stringify(keys)], true);
+    const added = await importRows(linked, file5);
+    assert.deepEqual(added.map((r) => [r.d, r.a]).sort(), [["2026-12-04", 15], ["2026-12-08", 15], ["2026-12-10", 42], ["2026-12-20", 99]],
+      "the bank's $15 on Dec 2 stands in for one file row (Dec 3); the second $15 and Dec 8's are new; the pending $42 doesn't match");
+    assert.deepEqual(await importRows(linked, file5), [], "the same file again adds nothing");
+    // Into a hand-added account the import works as before: only the same key is a repeat.
+    const hand = await acct(u, null, "Cash box");
+    await tx(u, hand, { date: "2026-12-02", amount: 15 }, { manual: true });
+    assert.equal((await importRows(hand, file5)).length, 5);
+    // Into the other person's account, even a row their bank has: refused by row security, as before, and nothing of
+    // theirs matched.
+    await assert.rejects(importRows(vSf, [["2026-12-06", 120.25, "kv"]]), (e) => e.code === "42501");
+    assert.equal((await rows("select count(*)::int n from public.import_matches where user_id = $1 or account_id = $2", [v, vSf]))[0].n, 0);
+
+    // 6. The other person: none of it touched them, and they can't reach it.
+    await assert.rejects(as(u, "select public.hand_over($1, $2)", [vSf, vFile]), (e) => e.code === "42501");
+    const vh = (await rows("select public.hand_over($1, $2, true) id", [vSf, vFile]))[0].id;
+    await assert.rejects(as(u, "select public.undo_handover($1)", [vh]), (e) => e.code === "42501");
+    assert.equal((await as(u, "select count(*)::int n from public.account_handovers where user_id = $1", [v]))[0].n, 0);
+    await q("select public.undo_handover($1)", [vh]);
+    assert.deepEqual(await state(v), vBefore, "the other person's rows and accounts as they were");
+    // A signed-in person can't move rows by hand or settle a handover.
+    await assert.rejects(as(u, "select public.settle_handover($1)", [h1b]), (e) => e.code === "42501");
+    await assert.rejects(as(u, "insert into public.account_handovers (user_id, from_account, to_account, starts_on, how) values ($1, $2, $3, current_date, 'auto')", [u, new4, sib]), (e) => e.code === "42501");
+
+    // 7. Both connections removed in one delete, either way round, and every account at once: nothing in the way.
+    for (const flip of [false, true]) {
+      const [ia, ib] = [await item(u, "Sample Fargo"), await item(u, "Sample Fargo")];
+      const [old7, new7] = [await acct(u, ia, "Checking", { mask: "7777" }), await acct(u, ib, "Checking", { mask: "7777" })];
+      for (const r of months(1, 6)) await tx(u, old7, r, { tag: "o7" });
+      for (const r of months(4, 6)) await tx(u, new7, r, { tag: "n7" });
+      await q("select public.hand_over($1, $2, true)", [new7, old7]);
+      await q(`delete from public.plaid_items where id = any($1::uuid[])`, [flip ? [ib, ia] : [ia, ib]]);
+      assert.equal((await rows("select count(*)::int n from public.transactions where account_id in ($1, $2)", [old7, new7]))[0].n, 0);
+    }
+    const [i8a, i8b] = [await item(u, "Sample Fargo"), await item(u, "Sample Fargo")];
+    const [old8, new8] = [await acct(u, i8a, "Checking", { mask: "8888" }), await acct(u, i8b, "Checking", { mask: "8888" })];
+    for (const r of months(1, 3)) await tx(u, old8, r, { tag: "o8" });
+    await tx(u, new8, months(3, 3)[0], { tag: "n8" });
+    await q("select public.hand_over($1, $2, true)", [new8, old8]);
+    await q("delete from public.accounts where user_id = $1", [u]);
+  } finally {
+    c.release();
+    await q("delete from auth.users where id in ($1, $2)", [u, v]);
+  }
+});

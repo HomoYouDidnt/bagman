@@ -8,10 +8,10 @@ type Acct = { mask: string | null; type?: string | null; subtype?: string | null
 const key = (a: Acct) => `${a.type ?? ""}:${a.mask}`;
 // The same account: same last four, and the same type and subtype wherever both sides give one (a checking ··1234 and
 // a card ··1234 at one bank are two accounts).
-const same = (a: Acct, b: Acct) => !!a.mask && a.mask === b.mask && (!a.type || !b.type || a.type === b.type) && (!a.subtype || !b.subtype || a.subtype === b.subtype);
+export const sameAccount = (a: Acct, b: Acct) => !!a.mask && a.mask === b.mask && (!a.type || !b.type || a.type === b.type) && (!a.subtype || !b.subtype || a.subtype === b.subtype);
 
 /** The accounts in `next` that are already in `existing`. */
-export const sharedAccounts = <T extends Acct>(next: T[], existing: Acct[]) => next.filter((a) => existing.some((e) => same(a, e)));
+export const sharedAccounts = <T extends Acct>(next: T[], existing: Acct[]) => next.filter((a) => existing.some((e) => sameAccount(a, e)));
 
 /** True when any account in the new link (that has a mask) is already in an existing connection to that bank. */
 export function sameAccounts(next: Acct[], existing: Acct[]) {

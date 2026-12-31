@@ -24,6 +24,8 @@ import { ImportStatement } from "@/components/ImportStatement";
 import { Modal } from "@/components/Modal";
 import { useMoney } from "@/components/Money";
 import { FeedConnect } from "@/components/FeedConnect";
+import { SimplefinConnect } from "@/components/SimplefinConnect";
+import { LinkSimpleIcon } from "@phosphor-icons/react/dist/ssr/LinkSimple";
 import { LinkCountNote, linkedText, TestModeNote, useAkahu, useLinkBank, useLinkCount } from "@/components/PlaidButtons";
 import { toast } from "@/components/Toast";
 import type { AddChoices } from "@/lib/providers";
@@ -201,6 +203,25 @@ function AddAsset() {
   );
 }
 
+// SimpleFIN beside the other ways: a card that opens the paste box. Its accounts arrive on Accounts after it connects.
+function SimplefinCard() {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Card icons={[LinkSimpleIcon, BankIcon]} title="Connect with SimpleFIN" body="One code from SimpleFIN, no developer account. $1.50 a month plus tax, paid to SimpleFIN" onClick={() => setOpen(true)} />
+      {open && (
+        <Modal label="Connect SimpleFIN" onClose={() => { setOpen(false); router.refresh(); }}>
+          <div className="space-y-4">
+            <div className="flex justify-end"><button type="button" aria-label="Close" onClick={() => { setOpen(false); router.refresh(); }} className="p-2 -mr-2 rounded-full hover:bg-[var(--hover)]"><X size={18} /></button></div>
+            <SimplefinConnect onDone={() => { setOpen(false); router.refresh(); }} />
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 export function AddAccounts({ choices, accounts, locale, currency, country }: { choices: AddChoices; accounts: Acct[]; locale: string; currency: string; country: string }) {
   const count = useLinkCount();
   // One link at a time, so every button shares one hook and one status card.
@@ -212,8 +233,9 @@ export function AddAccounts({ choices, accounts, locale, currency, country }: { 
       {choices.bank === "plaid" && <LinkCountNote count={count} className="px-1" />}
       {choices.feeds.map((f) => <FeedConnect key={f} id={f} country={country} />)}
       <div className="grid grid-cols-1 @xl:grid-cols-2 gap-4">
+        {choices.simplefin && <SimplefinCard />}
         {choices.bank === "plaid" && <PlaidCard link={link} />}
-        {choices.plaidMissing && <Card icons={[BankIcon, CreditCardIcon, WalletIcon]} title="Link a bank or card" body="Bagman walks you through a free Plaid account first. It takes a few minutes." onClick={() => window.location.assign("/welcome?step=keys")} />}
+        {choices.plaidMissing && <Card icons={[BankIcon, CreditCardIcon, WalletIcon]} title={choices.simplefin ? "Connect with Plaid" : "Link a bank or card"} body="Plaid's free Trial: 10 bank logins for life. Bagman walks you through the Plaid developer account and its ID check, about 30 minutes." onClick={() => window.location.assign("/welcome?step=keys")} />}
         {(choices.bank === "akahu" || choices.alsoAkahu) && <AkahuCard />}
         {choices.investments && <InvestCard link={link} />}
         <ImportStatement accounts={accounts} locale={locale} currency={currency} trigger={(open) => (
