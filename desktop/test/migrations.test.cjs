@@ -494,3 +494,31 @@ test("0055: Sync now's ask record is the server's alone; a signed-in person read
     await q("delete from auth.users where id = $1", [u]);
   }
 });
+
+test("0056: a stream the bank couldn't schedule reads Bagman's reading of its charges, only while neither the bank nor you set one", async () => {
+  const u = "eeeeeeee-0000-0000-0000-000000000561";
+  const q = (sql, args) => db.pool.query(sql, args);
+  await q("insert into auth.users (id, email) values ($1, 'irregular56@bagman.test')", [u]);
+  try {
+    await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, seen_frequency, seen_next, seen_amount)
+      values ($1, 'mig-0056-a', 'Sample Insurance', 'UNKNOWN', 288.6, current_date - 3, 'MONTHLY', current_date + 25, 471.35),
+             ($1, 'mig-0056-b', 'Sample Insurance B', 'UNKNOWN', 288.6, current_date - 40, 'MONTHLY', current_date - 10, 471.35),
+             ($1, 'mig-0056-c', 'Sample Insurance C', 'MONTHLY', 288.6, current_date - 3, 'WEEKLY', current_date + 2, 471.35),
+             ($1, 'mig-0056-e', 'Sample Insurance E', 'UNKNOWN', 288.6, current_date - 3, null, null, null)`, [u]);
+    await q(`insert into public.recurring (user_id, plaid_stream_id, merchant_name, frequency, average_amount, last_date, seen_frequency, seen_next, seen_amount, my_frequency, my_next, my_amount)
+      values ($1, 'mig-0056-d', 'Sample Insurance D', 'UNKNOWN', 288.6, current_date - 3, 'MONTHLY', current_date + 25, 471.35, 'QUARTERLY', current_date + 7, 300)`, [u]);
+    const read = async (id) => (await q(`select public.home_frequency(r) f, public.home_next(r) - current_date n, public.home_average(r)::float a, public.home_guessed(r) g, public.home_vouched(r) v
+      from public.recurring r where plaid_stream_id = $1`, [id])).rows[0];
+    assert.deepEqual(await read("mig-0056-a"), { f: "MONTHLY", n: 25, a: 471.35, g: true, v: false }, "Bagman's reading: schedule, next day and recent amount");
+    const b = await read("mig-0056-b");
+    assert.equal(b.f, "MONTHLY");
+    assert.ok(b.n >= 0 && b.n <= 31, `a passed estimate steps on a month at a time, like the bank's (${b.n} days)`);
+    assert.deepEqual(await read("mig-0056-c"), { f: "MONTHLY", n: null, a: 288.6, g: false, v: false }, "the bank named a schedule: its own numbers, the reading ignored");
+    assert.deepEqual(await read("mig-0056-d"), { f: "QUARTERLY", n: 7, a: 300, g: false, v: true }, "yours win over both");
+    assert.deepEqual(await read("mig-0056-e"), { f: "UNKNOWN", n: null, a: 288.6, g: false, v: false }, "no reading: as before 0.5.4");
+    await assert.rejects(q("update public.recurring set seen_frequency = 'SOMETIMES' where plaid_stream_id = 'mig-0056-a'"), /recurring_seen_frequency_check/);
+    await assert.rejects(q("update public.recurring set seen_amount = 0 where plaid_stream_id = 'mig-0056-a'"), /recurring_seen_amount_check/);
+  } finally {
+    await q("delete from auth.users where id = $1", [u]);
+  }
+});

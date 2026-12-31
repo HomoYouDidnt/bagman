@@ -1,9 +1,9 @@
 import Link from "next/link";
-import type { Forecast } from "@/lib/cash-forecast";
+import { perMonth, type Forecast } from "@/lib/cash-forecast";
 import { dateLabel, money0 } from "@/lib/format";
 
 // Calendar: the next 60 days of checking as a line, with the lowest day and, when it dips below zero, the first day short.
-export function ForecastCard({ f }: { f: Forecast }) {
+export function ForecastCard({ f }: { f: Forecast & { undated?: string[] } }) {
   const W = 600, H = 120, pad = 6;
   const pts = [{ balance: f.start }, ...f.days];
   const hi = Math.max(0, ...pts.map((p) => p.balance)), lo = Math.min(0, ...pts.map((p) => p.balance));
@@ -30,8 +30,10 @@ export function ForecastCard({ f }: { f: Forecast }) {
         {lowAt > 0 && <circle cx={x(lowAt)} cy={y(f.low.balance)} r={4} className={f.short ? "fill-bad" : "fill-ink"} />}
       </svg>
       <p className="text-xs text-muted">
-        Counts {money0(f.bills)} of bills and payments and {money0(f.income)} coming in from the <Link href="/calendar" className="underline underline-offset-2">calendar</Link>
-        {f.perDay > 0 ? <>, plus about {money0(f.perDay)} a day of everyday spending from checking (your last 8 weeks)</> : null}. Card spending shows up as the card payments.
+        Over these {f.span} days: {money0(f.bills)} of bills and payments (about {money0(perMonth(f.bills, f.span))} a month) and {money0(f.income)} coming in
+        (about {money0(perMonth(f.income, f.span))} a month) from the <Link href="/calendar" className="underline underline-offset-2">calendar</Link>
+        {f.perDay > 0 ? <>, plus about {money0(f.perDay)} a day of everyday spending from checking (about {money0(perMonth(f.everyday, f.span))} a month, from your last 8 weeks)</> : null}. Card spending shows up as the card payments.
+        {f.undated?.length ? <> {f.undated.join(", ")} {f.undated.length > 1 ? "have" : "has"} no schedule Bagman can read, so {f.undated.length > 1 ? "they're" : "it's"} counted in everyday spending; set one below.</> : null}
       </p>
     </section>
   );

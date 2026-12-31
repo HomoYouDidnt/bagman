@@ -21,7 +21,7 @@ const BANK = "Sample Fake Bank";
 
 // The fake Plaid. A refresh makes the bank "answer" answerMs later: last_successful_update moves and the waiting rows
 // become visible to /transactions/sync. refuse: the refresh fails with that error code.
-const plaid = { calls: [], rows: [], waiting: [], ok: "2026-12-01T00:00:00Z", answerMs: 3000, refuse: null };
+const plaid = { calls: [], rows: [], waiting: [], ok: "2026-12-01T00:00:00Z", answerMs: 3000, refuse: null, streams: null };
 const txn = (n, amount, name) => ({
   transaction_id: `fake-e2e-${n}`, account_id: "fake-acct-1", amount, name, merchant_name: name, logo_url: null, pending: false,
   pending_transaction_id: null, date: new Date().toISOString().slice(0, 10), authorized_date: null, personal_finance_category: null, iso_currency_code: "USD",
@@ -48,6 +48,7 @@ const fakePlaid = http.createServer((req, res) => {
       const added = plaid.rows.slice(from, from + (b.count ?? 500));
       return send({ added, modified: [], removed: [], accounts: [], next_cursor: `c${from + added.length}`, has_more: from + added.length < plaid.rows.length, transactions_update_status: "HISTORICAL_UPDATE_COMPLETE" });
     }
+    if (req.url === "/transactions/recurring/get" && plaid.streams) return send({ outflow_streams: plaid.streams, inflow_streams: [], updated_datetime: plaid.ok });
     return fail(res, "PRODUCT_NOT_READY", "ITEM_ERROR"); // recurring and the rest: not ready, which sync.ts expects
   });
 });
@@ -188,4 +189,32 @@ test("keys without the add-on: said plainly, remembered, and not asked again on 
   assert.equal(refreshes(), before + 1, "remembered: no second ask");
   assert.deepEqual(again.report.lines, job.report.lines);
   plaid.refuse = null;
+});
+
+// 0.5.4: a bill the bank found but couldn't schedule ("UNKNOWN": monthly in fact, on a different day each month, once
+// paid twice in a month) is read from its own charges on a sync, so it reaches the calendar instead of everyday spending.
+test("a sync reads a schedule the bank couldn't give from the stream's own charges; the bank's own schedule wins when it has one", { skip: !ready }, async () => {
+  const day = (back) => new Date(Date.now() - back * 864e5).toISOString().slice(0, 10);
+  const at = (n, back, amount) => ({ ...txn(n, amount, "SAMPLE INSURANCE"), date: day(back) });
+  // Every month for the last four, two in one of them, days wandering; amounts once part-paid.
+  const charges = [at(101, 120, 95.5), at(102, 95, 466.35), at(103, 80, 471.35), at(104, 58, 471.35), at(105, 31, 466.35), at(106, 2, 471.35)];
+  plaid.rows.push(...charges);
+  const stream = (frequency, ids) => ({ stream_id: "fake-stream-ins", account_id: "fake-acct-1", merchant_name: "SAMPLE INSURANCE", description: "SAMPLE INSURANCE",
+    frequency, average_amount: { amount: 323.66 }, last_amount: { amount: 471.35 }, first_date: day(120), last_date: day(2), predicted_next_date: null,
+    is_active: true, status: "MATURE", transaction_ids: ids, personal_finance_category: null });
+  plaid.streams = [stream("UNKNOWN", charges.map((c) => c.transaction_id))];
+  try {
+    assert.equal((await post("/api/plaid/sync")).status, 200);
+    const row = async () => (await q(`select frequency, seen_frequency, seen_amount::float, public.home_frequency(r) f, public.home_average(r)::float a, public.home_guessed(r) g,
+      public.home_next(r) >= current_date as ahead from public.recurring r where plaid_stream_id = 'fake-stream-ins'`)).rows[0];
+    const r = await row();
+    assert.equal(r?.frequency, "UNKNOWN", JSON.stringify(r) + logs.slice(-10).join("\n"));
+    assert.deepEqual({ ...r, frequency: undefined }, { frequency: undefined, seen_frequency: "MONTHLY", seen_amount: 471.35, f: "MONTHLY", a: 471.35, g: true, ahead: true });
+    // The bank names a schedule later: its own wins and Bagman's reading is cleared.
+    plaid.streams = [{ ...stream("MONTHLY", charges.map((c) => c.transaction_id)), predicted_next_date: day(-20) }];
+    assert.equal((await post("/api/plaid/sync")).status, 200);
+    assert.deepEqual(await row(), { frequency: "MONTHLY", seen_frequency: null, seen_amount: null, f: "MONTHLY", a: 323.66, g: false, ahead: true });
+  } finally {
+    plaid.streams = null;
+  }
 });

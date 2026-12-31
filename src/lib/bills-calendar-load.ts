@@ -10,11 +10,11 @@ type Row = {
   id: string; merchant_name: string; frequency: string; average_amount: number; last_date: string | null; next_date: string | null;
   is_income: boolean; active: boolean; status: string | null; category: { key: string } | null; account: { type: string } | null;
   plaid_stream_id: string; cal_review: "new" | "yes" | "no"; account_id?: string | null;
-  ended_on?: string | null; vouched?: boolean;
+  ended_on?: string | null; vouched?: boolean; guessed?: boolean;
 };
 type Loan = { id: string; name: string; custom_name: string | null; subtype: string | null; manual: boolean; balance: number | null; debt_payment: number | null; pay_amount: number | null; pay_day: number | null; pay_match: string | null; cal_review: "new" | "yes" | "no"; pay_next?: string | null; pay_by_hand?: boolean };
 const KIND: Record<string, string> = { student: "Student loan", auto: "Car loan", mortgage: "Mortgage" };
-const REC = "id, account_id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active, status, plaid_stream_id, cal_review, ended_on, category:home_category(key), account:accounts(type)";
+const REC = "id, account_id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, guessed:home_guessed, next_date:home_next, is_income, active, status, plaid_stream_id, cal_review, ended_on, category:home_category(key), account:accounts(type)";
 const one = <T,>(x: T | T[] | null) => (Array.isArray(x) ? x[0] ?? null : x);
 
 export async function loadCalendar(supabase: SupabaseClient, uid: string, month: string, today: string): Promise<CalMonth> {
@@ -52,7 +52,7 @@ export async function loadCalendar(supabase: SupabaseClient, uid: string, month:
   // Your amount, schedule, next date and category already win over the bank's (home_* in the select).
   const streams: CalStream[] = ((rec ?? []) as unknown as Row[]).map((r) => ({
     id: r.id, name: loanName(r), frequency: r.frequency, amount: Number(r.average_amount ?? 0),
-    last_date: r.last_date, next_date: r.next_date, vouched: !!r.vouched,
+    last_date: r.last_date, next_date: r.next_date, vouched: !!r.vouched, guessed: !!r.guessed,
     is_income: r.is_income, active: r.active, status: r.status, account_type: one(r.account)?.type ?? null, account_id: r.account_id ?? null,
     category: one(r.category)?.key ?? null,
     review: r.cal_review, source: r.plaid_stream_id.startsWith("bagman:") ? "bagman" : "bank", ended_on: r.ended_on ?? null,

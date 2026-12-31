@@ -142,3 +142,27 @@ export function findRecurring(rows: FindRow[], today: string): Found[] {
   }
   return out.sort((a, b) => a.next_date.localeCompare(b.next_date));
 }
+
+/** A bill the bank found but couldn't put a schedule on (Plaid's "UNKNOWN"), read from its own charges: car insurance
+ *  that comes out once a month but on the 6th one month and the 26th the next, or twice in a month when one was late.
+ *  Monthly when every one of the last four months up to its latest charge has a charge in it and none has more than
+ *  two (a late one and the next on time); otherwise the usual rhythms, by most of its last gaps. The amount is the
+ *  middle of its last three charges (a bank's average drags in old prices and part payments); the next date steps on
+ *  from the latest charge, so its day of the month is an estimate. Null when the charges don't settle a rhythm: a
+ *  truly irregular charge stays out of the calendar and in everyday spending, where it was. */
+export function readRhythm(charges: { date: string; amount: number }[], today: string): { frequency: Found["frequency"]; next: string; amount: number } | null {
+  const sorted = charges.filter((c) => /^\d{4}-\d{2}-\d{2}$/.test(c.date) && Math.abs(c.amount) > 0 && c.date <= today).sort((a, b) => a.date.localeCompare(b.date));
+  if (sorted.length < 3) return null;
+  const last = sorted[sorted.length - 1];
+  const amount = Math.round(mid(sorted.slice(-3).map((c) => Math.abs(c.amount))) * 100) / 100;
+  const dates = [...new Set(sorted.map((c) => c.date))];
+  const before = dates.length > 1 ? dates[dates.length - 2] : null;
+  const month = (d: string, back: number) => { const [y, m] = d.split("-").map(Number); const t = new Date(Date.UTC(y, m - 1 - back, 1)); return t.toISOString().slice(0, 7); };
+  const counts = [0, 1, 2, 3].map((k) => dates.filter((d) => d.startsWith(month(last.date, k))).length);
+  if (counts.every((n) => n >= 1 && n <= 2)) return { frequency: "MONTHLY", next: nextAfter(last.date, "MONTHLY", today, before), amount };
+  const gaps = dates.slice(1).map((d, i) => day(d) - day(dates[i])).slice(-8);
+  if (gaps.length < 2) return null;
+  const every = EVERY.find((e) => Math.abs(mid(gaps) - e.days) <= e.slack);
+  if (!every || gaps.filter((g) => Math.abs(g - every.days) <= every.slack).length < Math.ceil(gaps.length * 0.7)) return null;
+  return { frequency: every.frequency, next: nextAfter(last.date, every.frequency, today, before), amount };
+}

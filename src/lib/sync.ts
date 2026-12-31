@@ -5,7 +5,8 @@ import { clientTag } from "@/lib/link-tag";
 import { akahuTokens } from "@/lib/providers";
 import { akahuAccounts, akahuTransactions, toAccount, toTxn } from "@/lib/providers/akahu";
 import { feedData, isFeed, type FeedAccount, type FeedId, type FeedTxn } from "@/lib/providers/feeds";
-import { mostCommon } from "@/lib/recurring-find";
+import { mostCommon, readRhythm } from "@/lib/recurring-find";
+import { FREQS } from "@/lib/freq";
 import { allRows } from "@/lib/all-rows";
 import { savePlaidSync } from "@/lib/plaid-save";
 import { applyRules, RULE_COLS, type Rule } from "@/lib/rules";
@@ -247,11 +248,24 @@ async function syncRecurring(
   // Plaid's label for the stream, which can call a Discord charge a transfer. Plaid's label is the fallback.
   const txnIds = [...new Set(streams.flatMap(({ s }) => s.transaction_ids ?? []))];
   const catOfTxn = new Map<string, string | null>();
+  const charge = new Map<string, { date: string; amount: number }>();
   for (let i = 0; i < txnIds.length; i += 500) {
-    const { data } = await db.from("transactions").select("plaid_transaction_id, category_id").eq("user_id", item.user_id).in("plaid_transaction_id", txnIds.slice(i, i + 500));
-    for (const t of data ?? []) catOfTxn.set(t.plaid_transaction_id as string, (t.category_id as string | null) ?? null);
+    const { data } = await db.from("transactions").select("plaid_transaction_id, category_id, date, amount").eq("user_id", item.user_id).in("plaid_transaction_id", txnIds.slice(i, i + 500));
+    for (const t of data ?? []) {
+      catOfTxn.set(t.plaid_transaction_id as string, (t.category_id as string | null) ?? null);
+      charge.set(t.plaid_transaction_id as string, { date: String(t.date), amount: Number(t.amount) });
+    }
   }
   const categoryFor = (s: TransactionStream) => mostCommon((s.transaction_ids ?? []).map((id) => catOfTxn.get(id) ?? null)) ?? toCat(s.personal_finance_category ?? null);
+  // A stream the bank found but couldn't put a schedule on ("UNKNOWN": car insurance paid on a different day each
+  // month) gets Bagman's reading of its own charges (seen_*, migration 0056), so it lands on the calendar as a bill
+  // instead of vanishing into everyday spending. Cleared when the bank names a schedule of its own.
+  const today = new Date().toISOString().slice(0, 10);
+  const seen = (s: TransactionStream) => {
+    if ((FREQS as readonly string[]).includes(s.frequency)) return { seen_frequency: null, seen_next: null, seen_amount: null };
+    const r = readRhythm((s.transaction_ids ?? []).map((id) => charge.get(id)).filter((c): c is { date: string; amount: number } => !!c), today);
+    return { seen_frequency: r?.frequency ?? null, seen_next: r?.next ?? null, seen_amount: r?.amount ?? null };
+  };
   await db.from("recurring").upsert(
     streams.map(({ s, income }) => ({
       user_id: item.user_id,
@@ -266,6 +280,7 @@ async function syncRecurring(
       is_income: income,
       status: s.status,
       category_id: categoryFor(s),
+      ...seen(s),
     })),
     { onConflict: "plaid_stream_id" },
   );

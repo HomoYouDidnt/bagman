@@ -28,7 +28,7 @@ assert.equal(calm.short, null);
 assert.deepEqual(calm.low, { date: "2026-03-12", balance: 4900 });
 assert.equal(calm.perDay, 0);
 
-assert.equal(everydayPace([{ name: "Grocer", amount: 300 }, { name: "Netflix", amount: 15 }, { name: "Refund", amount: -20 }], ["netflix"], 30), 10);
+assert.equal(everydayPace([{ name: "Grocer", amount: 300 }, { name: "Netflix", amount: 15 }, { name: "Refund", amount: -20 }], [{ name: "netflix", amount: 15 }], 30), 10);
 assert.equal(everydayPace([], [], 0), 0);
 console.log("cash-forecast ok");
 function round(n: number) { return Math.round(n * 100) / 100; }

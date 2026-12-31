@@ -305,7 +305,7 @@ assert.deepEqual(names(both), ["2026-12-26 Roommate, internet share 250"]);
   const spent = [...Array(8)].map((_, i) => ({ name: "Groceries", amount: 15 * 7, date: i }))
     .map((x) => ({ name: x.name, amount: x.amount }))
     .concat([{ name: "Rent", names: ["Zelle To J Smith"], amount: 1500 } as never, { name: "Rent", names: [null, "Zelle To J Smith"], amount: 1500 } as never]);
-  assert.equal(everydayPace(spent, ["Zelle To J Smith"], 56), 15);
+  assert.equal(everydayPace(spent, [{ name: "Zelle To J Smith", amount: 1500 }], 56), 15);
 }
 {
   // A loan whose next date never got copied over (a backup from before 0.4.4 restored into a newer Bagman) still starts

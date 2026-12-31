@@ -11,7 +11,7 @@ const SPAN = 60; // days forecast
 // The 60-day forecast for one user: the calendar for every month the 60 days touch (three, or four from a month's
 // last day: Dec 31 runs to Mar 1), checking as Left this month counts
 // it, and everyday spending from checking over the last 8 weeks. null with no checking account to start from.
-export async function loadForecast(supabase: SupabaseClient, uid: string, today: string): Promise<Forecast | null> {
+export async function loadForecast(supabase: SupabaseClient, uid: string, today: string): Promise<(Forecast & { undated: string[] }) | null> {
   const month = today.slice(0, 7);
   const months: string[] = [];
   for (let m = month; m <= addDays(today, SPAN).slice(0, 7); m = shiftMonth(m, 1)) months.push(m);
@@ -29,7 +29,10 @@ export async function loadForecast(supabase: SupabaseClient, uid: string, today:
   const events = cals.flatMap((c) => c.events);
   type T = { name: string; merchant_name: string | null; custom_name: string | null; amount: number; category: { kind: string } | { kind: string }[] | null };
   const rows = (spent as T[]).filter((t) => (Array.isArray(t.category) ? t.category[0] : t.category)?.kind === "spend");
-  const names = events.map((e) => e.name);
-  const perDay = everydayPace(rows.map((t) => ({ name: t.custom_name ?? t.merchant_name ?? t.name, names: [t.merchant_name, t.name], amount: Number(t.amount) })), names, PACE_DAYS);
-  return cashForecast({ cash, events, today, perDay, days: SPAN });
+  // Every bill the calendar counts, in these months or not (a yearly one charged last month), and everything on it.
+  const bills = [...events.filter((e) => e.kind !== "income"), ...cals[0].bills];
+  const perDay = everydayPace(rows.map((t) => ({ name: t.custom_name ?? t.merchant_name ?? t.name, names: [t.merchant_name, t.name], amount: Number(t.amount) })), bills, PACE_DAYS);
+  // A bill nobody could put a day on stays in everyday spending; the card says which.
+  const undated = [...new Map(cals.flatMap((c) => c.noSchedule).filter((n) => n.amount >= 25).map((n) => [n.name, n])).values()].map((n) => n.name);
+  return { ...cashForecast({ cash, events, today, perDay, days: SPAN }), undated };
 }

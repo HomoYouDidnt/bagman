@@ -111,3 +111,28 @@ export function AddOnce({ month }: { month: string }) {
     </form>
   );
 }
+
+// A repeat charge with no schedule anyone could read (not the bank, not you, not its own charges): how often and its
+// next day, in one go, so it goes on the calendar and leaves everyday spending. The same action as Change, logged with Undo.
+export function SetSchedule({ id: stream, name, today }: { id: string; name: string; today: string }) {
+  const router = useRouter();
+  const [freq, setFreq] = useState("MONTHLY");
+  const [next, setNext] = useState(today);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={async (ev) => {
+      ev.preventDefault();
+      setBusy(true);
+      await act("recurring.edit", { stream, frequency: freq, next }, { refresh: router.refresh });
+      setBusy(false);
+    }}>
+      <span className="text-ink">{name}:</span>
+      <select value={freq} onChange={(ev) => setFreq(ev.target.value)} className="input !py-1 !w-auto" aria-label={`How often ${name} comes out`}>
+        {CHOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+      <span>next on</span>
+      <input type="date" value={next} min={today} onChange={(ev) => setNext(ev.target.value)} className="input !py-1 !w-auto" aria-label={`Next day ${name} comes out`} />
+      <button className="btn text-xs" disabled={busy || !next}>Save</button>
+    </form>
+  );
+}

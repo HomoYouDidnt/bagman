@@ -9,6 +9,7 @@ export type CalStream = {
   review?: "new" | "yes" | "no"; source?: "bagman" | "bank";
   ended_on?: string | null; // you said you cancelled it on this day: nothing from then on
   vouched?: boolean; // you set its schedule or next date: it hasn't stopped, whatever the bank last saw
+  guessed?: boolean; // the bank gave no schedule; Bagman read one from its charges (migration 0056): its day is an estimate
 };
 export type CalLoan = { id: string; name: string; payment: number | null; pay_day: number | null; pay_match: string | null; owed: number; review?: "new" | "yes" | "no";
   next?: string | null; // the next payment still owed, when known (Affirm's emails, or typed): nothing before it
@@ -29,6 +30,8 @@ export type CalEvent = { key: string; date: string; name: string; amount: number
   once?: true; // a one-time item you added
   changeId?: string; // your change behind it, to undo
   owing?: true; // due today or in the last week and not seen in the bank yet: still to pay, counted like one ahead
+  about?: true; // a day Bagman estimated from past charges (the bank gave none): the amount is right, the day may move
+  onCard?: true; // charged to a credit card: it reaches checking through the card's payment, not on its own
 };
 // Your change to one payment on the calendar (cal_changes), or a one-time item you added. Never written by a sync.
 export type CalChange = {
@@ -40,7 +43,13 @@ export type CalPending = {
   kind: "stream" | "loan"; id: string; name: string; amount: number; frequency: string; next: string | null; income: boolean;
   from: "bagman" | "bank" | "affirm"; payments_left?: number;
 };
-export type CalMonth = { month: string; events: CalEvent[]; noDay: CalLoan[]; dropped: number; pending: CalPending[]; hidden: number };
+// bills: every repeat charge the calendar counts, by name and amount, whether or not it falls in this month (a yearly
+// one charged last month): the forecast keeps their charges out of everyday spending, so nothing counts twice.
+// noSchedule: a live charge with no schedule anyone could read (not the bank, not you, not its own charges): it can't be
+// put on a day, so it's listed for you to set one, and meanwhile stays in everyday spending.
+export type CalBill = { name: string; amount: number };
+export type CalMonth = { month: string; events: CalEvent[]; noDay: CalLoan[]; dropped: number; pending: CalPending[]; hidden: number;
+  bills: CalBill[]; noSchedule: { id: string; name: string; amount: number; last: string | null }[] };
 
 // A payment due this many days back (or today) and not seen in the bank yet is still owed; older than that, it's
 // shown but no longer counted (a bill that skipped a month, or one paid some way Bagman can't see).
@@ -237,14 +246,21 @@ export function billsCalendar(streams: CalStream[], loans: CalLoan[], month: str
     if (i >= 0) used.add(i);
     return i >= 0;
   };
+  const bills: CalBill[] = [];
+  const noSchedule: CalMonth["noSchedule"] = [];
   for (const s of live) {
+    if (!DAYS[s.frequency] && !pair(s) && !(s.is_income && NOT_INCOME.has(s.category ?? "")) && !endOf(s, ended)
+      && (!s.last_date || daysBetween(s.last_date, today) <= 120)) noSchedule.push({ id: s.id, name: s.name, amount: s.amount, last: s.last_date });
     if (skipped(s)) { dropped++; continue; }
+    if (!s.is_income) bills.push({ name: s.name, amount: s.amount });
     const end = endOf(s, ended);
     for (const date of datesIn(s, month).filter((x) => !end || x < end)) {
       // Due today or in the last week: paid once the bank has it (its last charge, or a matching transaction), else still owed.
       const owing = recent(date) && !(s.last_date && s.last_date >= addDays(date, -3)) && !spot(s.amount, s.is_income, addDays(date, -3));
       events.push({ key: `${s.id}:${date}`, item: `s:${s.id}`, date, name: s.name, amount: s.amount, kind: s.is_income ? "income" : s.category === "LOAN_PAYMENTS" ? "loan" : "bill",
         ...(!s.is_income && s.category === "CREDIT_CARD_PAYMENT" ? { card: true as const } : {}),
+        ...(s.guessed ? { about: true as const } : {}),
+        ...(!s.is_income && s.account_type === "credit" ? { onCard: true as const } : {}),
         ...(owing ? { owing: true as const, ...(date < today ? { note: s.is_income ? "not in yet" : "not paid yet" } : {}) } : {}) });
     }
   }
@@ -274,6 +290,7 @@ export function billsCalendar(streams: CalStream[], loans: CalLoan[], month: str
       ...(owing ? { owing: true as const, ...(date < today ? { note: p.income ? "not in yet" : "not paid yet" } : {}) } : {}) });
   }
   const { list, hidden } = applyChanges(events, changes, month);
+  dedupeOnce(list);
   events.length = 0;
   events.push(...list);
   events.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === "income" ? -1 : 0) - (b.kind === "income" ? -1 : 0) || b.amount - a.amount);
@@ -294,7 +311,24 @@ export function billsCalendar(streams: CalStream[], loans: CalLoan[], month: str
       payments_left: sched || Math.ceil(l.owed / l.payment - 0.01) });
   }
   pending.sort((a, b) => (a.next ?? "9").localeCompare(b.next ?? "9") || b.amount - a.amount);
-  return { month, events, noDay, dropped, pending, hidden };
+  for (const p of planned) if (!p.income) bills.push({ name: p.name, amount: p.amount });
+  return { month, events, noDay, dropped, pending, hidden, bills, noSchedule };
+}
+
+/** A one-time item you added for a payment Bagman also has from the bank, under your own name ("Car insurance"
+ *  beside the bank's "INSURANCE PAYMENT"): the same direction, within 5 days, and the same amount (within 10%, or 25% when
+ *  the names share a word; a same-bank card payment of another size is another bill). Yours is kept and the bank's copy of that one payment left out, so it never counts twice. Each of
+ *  yours stands for one payment, the nearest. */
+export function dedupeOnce(list: CalEvent[]) {
+  for (const o of list.filter((e) => e.once)) {
+    const w = words4(o.name);
+    const i = list
+      .map((e, j) => ({ e, j, gap: Math.abs(daysBetween(o.date, e.date)) }))
+      .filter(({ e, gap }) => e.item?.startsWith("s:") && !e.once && (e.kind === "income") === (o.kind === "income") && gap <= 5
+        && (Math.abs(e.amount - o.amount) <= Math.max(1, o.amount * 0.1) || (Math.abs(e.amount - o.amount) <= o.amount * 0.25 && [...words4(e.name)].some((x) => w.has(x)))))
+      .sort((a, b) => a.gap - b.gap)[0]?.j;
+    if (i != null) list.splice(i, 1);
+  }
 }
 
 /** Your changes to single payments, over what Bagman worked out: a skipped or paid one stays in view but isn't

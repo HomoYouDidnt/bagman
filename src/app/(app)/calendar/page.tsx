@@ -5,7 +5,7 @@ import { loadCalendar } from "@/lib/bills-calendar-load";
 import { dateLabel, money, money0, plural, ymd } from "@/lib/format";
 import { PlannedMoney, type PlannedRow } from "@/components/PlannedMoney";
 import { CalendarReview } from "@/components/CalendarReview";
-import { AddOnce, CalendarChange } from "@/components/CalendarChange";
+import { AddOnce, CalendarChange, SetSchedule } from "@/components/CalendarChange";
 import { ForecastCard } from "@/components/ForecastCard";
 import { loadForecast } from "@/lib/cash-forecast-load";
 
@@ -47,7 +47,7 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
   while (cells.length % 7) cells.push(null);
   const title = dateLabel(`${month}-01`, { month: "long", year: "numeric" });
   const tag = (e: CalEvent) =>
-    [e.once ? "One-time" : e.planned ? "Planned" : e.kind === "income" ? "Income" : e.kind === "loan" ? "Loan" : "", e.note,
+    [e.once ? "One-time" : e.planned ? "Planned" : e.kind === "income" ? "Income" : e.kind === "loan" ? "Loan" : "", e.about && "day estimated from past charges", e.onCard && "on a card", e.note,
       e.movedFrom && `moved from ${dateLabel(e.movedFrom, { month: "short", day: "numeric" })}`].filter(Boolean).join(", ");
   // What you changed on this payment, for "Put it back".
   const changed = (e: CalEvent) => (e.skipped ? "You skipped this one." : e.paid ? "You marked this one paid." : e.movedFrom ? "You moved this one." : undefined);
@@ -137,6 +137,17 @@ export default async function Calendar({ searchParams }: { searchParams: Promise
       </div>
 
       <PlannedMoney rows={plannedRows} missing={!!planErr && /planned/.test(planErr.message)} />
+
+      {cal.noSchedule.length > 0 && (
+        <section className="card p-5 space-y-2 text-sm">
+          <div className="font-medium">No schedule yet</div>
+          <p className="text-xs text-muted">
+            {cal.noSchedule.map((n) => `${n.name} (about ${money(n.amount)}${n.last ? `, last ${dateLabel(n.last, { month: "short", day: "numeric" })}` : ""})`).join(", ")}
+            {cal.noSchedule.length > 1 ? " repeat" : " repeats"}, but neither the bank nor its own past charges say when, so it isn&apos;t on the calendar and the forecast counts it in everyday spending. Say how often and its next day to put it here.
+          </p>
+          {cal.noSchedule.map((n) => <SetSchedule key={n.id} id={n.id} name={n.name} today={today} />)}
+        </section>
+      )}
 
       <div className="text-xs text-muted space-y-1">
         {cal.noDay.length > 0 && (

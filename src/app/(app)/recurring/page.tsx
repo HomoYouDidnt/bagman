@@ -21,6 +21,7 @@ type Stream = {
   average_amount: number;
   last_date: string | null;
   vouched?: boolean;
+  guessed?: boolean; // the bank gave no schedule; Bagman read it from the charges (0056), so the day is an estimate
   next_date: string | null;
   is_income: boolean;
   active: boolean;
@@ -37,7 +38,7 @@ export default async function Recurring({ searchParams }: { searchParams: Promis
   const now = await userToday();
   const today = ymd(now);
   // Own streams and charges only; a partner's shared recurring charges are not yours to pay or cancel.
-  const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, next_date:home_next, is_income, active:home_active, ended_on, category:home_category(key, label, color, icon)";
+  const SEL = "id, merchant_name, frequency:home_frequency, average_amount:home_average, last_date, vouched:home_vouched, guessed:home_guessed, next_date:home_next, is_income, active:home_active, ended_on, category:home_category(key, label, color, icon)";
   const q = (cols: string) => supabase.from("recurring").select(cols).eq("user_id", uid).eq("home_tracked", true).neq("status", "TOMBSTONED").order("home_next", { ascending: true, nullsFirst: false });
   const { data, error } = await q(SEL);
   if (error) throw new Error(error.message);
@@ -172,7 +173,7 @@ function Section({ title, rows, empty, note, ctx: { logos, txns, state, advice, 
                 <div className="truncate font-medium">{billName(s.merchant_name)}</div>
                 <div className="text-xs text-muted">
                   {FREQ_LABEL[s.frequency] ?? s.frequency}
-                  {s.next_date ? ` · next ${dayLabel(s.next_date)}` : s.last_date ? ` · last ${dayLabel(s.last_date)}` : ""}
+                  {s.next_date ? ` · next ${s.guessed ? "about " : ""}${dayLabel(s.next_date)}` : s.last_date ? ` · last ${dayLabel(s.last_date)}` : ""}
                 </div>
                 {advice.has(s.id) && (kindOf(s) === "subscription" || kindOf(s) === "bill") && <div className="mt-1"><BillAdvice item={advice.get(s.id)!} money={money0} /></div>}
               </div>
